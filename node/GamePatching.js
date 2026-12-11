@@ -6,7 +6,7 @@ const { spawn, spawnSync } = require('child_process');
 const TOML = require('js-toml');
 const XML = require('xml-js');
 const console = require('./Console');
-const { resolveWithin } = require('./security/PathSecurity');
+const { resolveWithin, validateRelativePath } = require('./security/PathSecurity');
 const { validatePatchPlanNative } = require('./security/NativePatchPlanValidation');
 const { invoke: invokePatchTransaction, invokeSync: invokePatchTransactionSync } = require('./security/NativePatchTransaction');
 const { readJsonSync } = require('./storage/AtomicStore');
@@ -72,6 +72,25 @@ function assertPatchFile(filePath, description) {
     }
     if (stat.nlink > 1) {
         throw new Error(`${description} is a hardlink and cannot be patched safely.`);
+    }
+}
+
+
+function assertNoLinkedPathComponents(root, candidate, description) {
+    const normalized = validateRelativePath(candidate);
+    let current = path.resolve(root);
+    for (const segment of normalized.split(path.sep)) {
+        current = path.join(current, segment);
+        let stat;
+        try {
+            stat = fs.lstatSync(current);
+        } catch (error) {
+            if (error.code === 'ENOENT') break;
+            throw error;
+        }
+        if (stat.isSymbolicLink()) {
+            throw new Error(`${description} contains a link or reparse point.`);
+        }
     }
 }
 
@@ -159,6 +178,8 @@ function buildPatchPlan(gamePath, modFolder, selectedIds, options = {}) {
             const source = resolveWithin(mod.root, patch.patch, { mustExist: true });
             const mappedTarget = mapTarget(patch.to);
             const target = resolveWithin(gameRoot, mappedTarget);
+            assertNoLinkedPathComponents(mod.root, patch.patch, 'Patch source path');
+            assertNoLinkedPathComponents(gameRoot, mappedTarget, 'Patch target path');
             const candidate = {
                 type: patch.type,
                 patch: patch.patch,

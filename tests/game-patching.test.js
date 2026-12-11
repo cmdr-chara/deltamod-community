@@ -59,6 +59,35 @@ describe('patch planning', () => {
         expect(plan.direct[0].target).toBe(path.join(data.game, 'data', 'target.txt'));
     });
 
+    it('rejects linked patch source and target components in fallback planning', () => {
+        if (process.platform === 'win32') return;
+        const data = fixture();
+        const source = path.join(data.mod, 'files', 'replacement.txt');
+        const linkedSource = path.join(data.mod, 'files', 'linked-source.txt');
+        fs.symlinkSync(source, linkedSource);
+        fs.writeFileSync(path.join(data.mod, 'modding.xml'), '<root><patch type="override" patch="files/linked-source.txt" to="data/target.txt"/></root>');
+        expect(() => buildPatchPlan(data.game, data.mods, ['example-id'])).toThrow(/link|reparse/i);
+
+        fs.rmSync(linkedSource, { force: true });
+        const realTarget = path.join(data.game, 'real-target.txt');
+        const linkedTarget = path.join(data.game, 'linked-target.txt');
+        fs.writeFileSync(realTarget, 'original');
+        fs.symlinkSync(realTarget, linkedTarget);
+        fs.writeFileSync(path.join(data.mod, 'modding.xml'), '<root><patch type="override" patch="files/replacement.txt" to="linked-target.txt"/></root>');
+        expect(() => buildPatchPlan(data.game, data.mods, ['example-id'])).toThrow(/link|reparse/i);
+    });
+
+    it('rejects a linked intermediate target directory in fallback planning', () => {
+        if (process.platform === 'win32') return;
+        const data = fixture();
+        const real = path.join(data.game, 'real');
+        fs.mkdirSync(real);
+        fs.symlinkSync(real, path.join(data.game, 'linked'), 'dir');
+        fs.writeFileSync(path.join(data.mod, 'modding.xml'), '<root><patch type="override" patch="files/replacement.txt" to="linked/new-file.txt"/></root>');
+
+        expect(() => buildPatchPlan(data.game, data.mods, ['example-id'])).toThrow(/link|reparse/i);
+    });
+
     it('rejects a target that escapes the game', () => {
         const data = fixture();
         fs.writeFileSync(path.join(data.mod, 'modding.xml'), '<root><patch type="override" patch="files/replacement.txt" to="../outside.txt"/></root>');
