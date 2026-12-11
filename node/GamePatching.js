@@ -369,6 +369,48 @@ function verifyPatchPlanSnapshot(expected) {
     }
 }
 
+function mergeTargetRequiresReference(originalTarget, mappedTarget) {
+    return path.basename(originalTarget).toLowerCase() !== path.basename(mappedTarget).toLowerCase();
+}
+
+function resolveMergeBase(group, options, snapshots, snapshotted) {
+    const first = group.patches[0];
+    const originalRelative = validateRelativePath(first.to);
+    if (!mergeTargetRequiresReference(originalRelative, group.relativeTarget)) {
+        return { kind: 'native' };
+    }
+
+    if (options.referenceRoot) {
+        const referenceRoot = path.resolve(options.referenceRoot);
+        assertPatchRoot(referenceRoot, 'The Windows reference directory');
+        assertNoLinkedPathComponents(referenceRoot, originalRelative, 'Windows reference path');
+        const reference = resolveWithin(referenceRoot, originalRelative);
+        if (fs.existsSync(reference)) {
+            assertPatchFile(reference, `Windows reference "${first.to}"`);
+            pushPatchPlanSnapshot(reference, snapshots, snapshotted);
+            return {
+                kind: 'reference',
+                root: referenceRoot,
+                relative: originalRelative,
+                path: reference,
+                hash: sha256File(reference)
+            };
+        }
+    }
+
+    if (first.type === 'g3mpatch') return { kind: 'native-fallback' };
+    throw new Error(`Windows reference data file for "${first.to}" is unavailable.`);
+}
+
+function verifyReferenceBase(base) {
+    assertPatchRoot(base.root, 'The Windows reference directory');
+    assertNoLinkedPathComponents(base.root, base.relative, 'Windows reference path');
+    assertPatchFile(base.path, 'Windows reference data file');
+    if (sha256File(base.path) !== base.hash) {
+        throw new Error('Windows reference data file changed after it was approved.');
+    }
+}
+
 function buildPatchPlan(gamePath, modFolder, selectedIds, options = {}) {
     const gameRoot = path.resolve(gamePath);
     const modRoot = path.resolve(modFolder);
@@ -476,10 +518,14 @@ function buildPatchPlan(gamePath, modFolder, selectedIds, options = {}) {
         }
     }
 
+    const mergedGroups = [...merged.values()];
+    for (const group of mergedGroups) {
+        group.base = resolveMergeBase(group, options, snapshots, snapshotted);
+    }
     const plan = {
         mods,
         direct,
-        merged: [...merged.values()],
+        merged: mergedGroups,
         scripts: [...scripts.values()],
         operationCount: direct.length + merged.size + scripts.size
     };
@@ -1190,9 +1236,17 @@ async function startGamePatch(gamePath, modFolder, mods, logCallback, progressCa
                 path.join(BACKUP_DIRECTORY_NAME, journal.transactionId, group.relativeTarget),
                 { mustExist: true }
             );
-            const extension = path.extname(group.target) || '.win';
+            const useReference = group.base?.kind === 'reference';
+            if (useReference) verifyReferenceBase(group.base);
+            const baseRelative = useReference ? group.base.relative : group.relativeTarget;
+            const extension = path.extname(baseRelative) || '.win';
             const baseCopy = path.join(scriptStagingRoot, `base-${crypto.randomUUID()}${extension}`);
-            copyPatchFileExclusive(backup, baseCopy, `Patch target "${group.relativeTarget}"`);
+            copyPatchFileExclusive(
+                useReference ? group.base.path : backup,
+                baseCopy,
+                useReference ? 'Windows reference data file' : `Patch target "${group.relativeTarget}"`,
+                useReference ? group.base.hash : null
+            );
             const patchCopies = group.patches.map((patch, index) => {
                 const patchExtension = patch.type === 'g3mpatch' ? '.g3mpatch' : '.xdelta';
                 const copy = path.join(scriptStagingRoot, `patch-${index}-${crypto.randomUUID()}${patchExtension}`);

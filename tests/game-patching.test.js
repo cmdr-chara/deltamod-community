@@ -391,6 +391,86 @@ describe('patch planning', () => {
         expect(invocation.options.shell).toBe(false);
     });
 
+    it('uses a Windows reference base for renamed xdelta targets', async () => {
+        const data = fixture();
+        fs.mkdirSync(path.join(data.game, 'assets'), { recursive: true });
+        const target = path.join(data.game, 'assets', 'game.unx');
+        fs.writeFileSync(target, 'native-original');
+        const referenceRoot = path.join(data.root, 'reference');
+        fs.mkdirSync(referenceRoot, { recursive: true });
+        fs.writeFileSync(path.join(referenceRoot, 'data.win'), 'windows-reference');
+        fs.writeFileSync(path.join(data.mod, 'modding.xml'), '<root><patch type="xdelta" patch="files/replacement.txt" to="data.win"/></root>');
+        const spawnImpl = (command, args) => {
+            const child = new EventEmitter();
+            child.stdout = new EventEmitter();
+            child.stderr = new EventEmitter();
+            child.kill = vi.fn();
+            queueMicrotask(() => {
+                fs.copyFileSync(args[2], args.at(-1));
+                child.emit('close', 0);
+            });
+            return child;
+        };
+
+        const result = await startGamePatch(data.game, data.mods, ['example-id'], null, null, {
+            mapPatchTarget: value => value === 'data.win' ? 'assets/game.unx' : value,
+            referenceRoot,
+            patcherPath: process.execPath,
+            spawnImpl
+        });
+
+        expect(result.patched).toBe(true);
+        expect(fs.readFileSync(target, 'utf8')).toBe('windows-reference');
+    });
+
+    it('fails renamed xdelta targets when no Windows reference exists', async () => {
+        const data = fixture();
+        fs.mkdirSync(path.join(data.game, 'assets'), { recursive: true });
+        const target = path.join(data.game, 'assets', 'game.unx');
+        fs.writeFileSync(target, 'native-original');
+        fs.writeFileSync(path.join(data.mod, 'modding.xml'), '<root><patch type="xdelta" patch="files/replacement.txt" to="data.win"/></root>');
+        const spawnImpl = vi.fn();
+
+        const result = await startGamePatch(data.game, data.mods, ['example-id'], null, null, {
+            mapPatchTarget: value => value === 'data.win' ? 'assets/game.unx' : value,
+            patcherPath: process.execPath,
+            spawnImpl
+        });
+
+        expect(result.patched).toBe(false);
+        expect(result.log).toMatch(/windows reference.*unavailable/i);
+        expect(spawnImpl).not.toHaveBeenCalled();
+        expect(fs.readFileSync(target, 'utf8')).toBe('native-original');
+    });
+
+    it('uses the native data file as an explicit g3mpatch fallback base', async () => {
+        const data = fixture();
+        fs.mkdirSync(path.join(data.game, 'assets'), { recursive: true });
+        const target = path.join(data.game, 'assets', 'game.unx');
+        fs.writeFileSync(target, 'native-original');
+        fs.writeFileSync(path.join(data.mod, 'modding.xml'), '<root><patch type="g3mpatch" patch="files/replacement.txt" to="data.win"/></root>');
+        const spawnImpl = (command, args) => {
+            const child = new EventEmitter();
+            child.stdout = new EventEmitter();
+            child.stderr = new EventEmitter();
+            child.kill = vi.fn();
+            queueMicrotask(() => {
+                fs.writeFileSync(args.at(-1), `${fs.readFileSync(args[2], 'utf8')}-patched`);
+                child.emit('close', 0);
+            });
+            return child;
+        };
+
+        const result = await startGamePatch(data.game, data.mods, ['example-id'], null, null, {
+            mapPatchTarget: value => value === 'data.win' ? 'assets/game.unx' : value,
+            patcherPath: process.execPath,
+            spawnImpl
+        });
+
+        expect(result.patched).toBe(true);
+        expect(fs.readFileSync(target, 'utf8')).toBe('native-original-patched');
+    });
+
     it('terminates G3MTool when aggregate diagnostics overflow', async () => {
         const data = fixture();
         fs.writeFileSync(path.join(data.mod, 'modding.xml'), '<root><patch type="xdelta" patch="files/replacement.txt" to="data/target.txt"/></root>');
