@@ -376,8 +376,15 @@ describe('patch planning', () => {
         }
 
         expect(invocation.command).toBe(process.execPath);
-        expect(path.isAbsolute(invocation.args.at(-1))).toBe(true);
+        expect(invocation.args.slice(0, 2)).toEqual(['patch', 'apply']);
+        for (const fileArgument of invocation.args.slice(2)) {
+            expect(path.isAbsolute(fileArgument)).toBe(true);
+            expect(fileArgument).toContain('deltamod-csx-');
+        }
+        expect(invocation.args[2]).not.toBe(path.join(data.game, 'data', 'target.txt'));
+        expect(invocation.args[3]).not.toBe(path.join(data.mod, 'files', 'replacement.txt'));
         expect(invocation.args.at(-1)).not.toBe(path.join(data.game, 'data', 'target.txt'));
+        expect(invocation.options.cwd).toContain('deltamod-csx-');
         expect(invocation.options.env).not.toHaveProperty('NEXUS_API_KEY');
         expect(invocation.options.env).not.toHaveProperty('PATCH_TEST_BENIGN_VARIABLE');
         expect(invocation.options.env.PATH).toBe(process.env.PATH);

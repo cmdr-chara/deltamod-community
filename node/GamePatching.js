@@ -1191,24 +1191,32 @@ async function startGamePatch(gamePath, modFolder, mods, logCallback, progressCa
                 { mustExist: true }
             );
             const extension = path.extname(group.target) || '.win';
+            const baseCopy = path.join(scriptStagingRoot, `base-${crypto.randomUUID()}${extension}`);
+            copyPatchFileExclusive(backup, baseCopy, `Patch target "${group.relativeTarget}"`);
+            const patchCopies = group.patches.map((patch, index) => {
+                const patchExtension = patch.type === 'g3mpatch' ? '.g3mpatch' : '.xdelta';
+                const copy = path.join(scriptStagingRoot, `patch-${index}-${crypto.randomUUID()}${patchExtension}`);
+                copyPatchFileExclusive(patch.source, copy, `Patch source "${patch.patch}"`, patch.sourceHash);
+                return copy;
+            });
             const output = path.join(scriptStagingRoot, `merge-${crypto.randomUUID()}${extension}`);
             if (group.patches.length > 1) {
                 await g3mtool(log, [
                     'patch',
                     'merge',
-                    backup,
-                    ...group.patches.map(patch => patch.source),
+                    baseCopy,
+                    ...patchCopies,
                     '-a',
                     output
-                ], gamePath, toolOptions);
+                ], scriptStagingRoot, toolOptions);
             } else {
                 await g3mtool(log, [
                     'patch',
                     'apply',
-                    path.relative(gamePath, backup),
-                    group.patches[0].source,
+                    baseCopy,
+                    patchCopies[0],
                     output
-                ], gamePath, toolOptions);
+                ], scriptStagingRoot, toolOptions);
             }
             verifyProducedOutput(output, `Patch output "${group.relativeTarget}"`);
             copyPatchFileExclusive(
