@@ -440,6 +440,38 @@ describe('patch planning', () => {
         expect(invocation.options.shell).toBe(false);
     });
 
+    it('runs G3MTool from a private executable copy', async () => {
+        const data = fixture();
+        fs.writeFileSync(path.join(data.mod, 'modding.xml'), '<root><patch type="xdelta" patch="files/replacement.txt" to="data/target.txt"/></root>');
+        let invocation;
+        let stagedExistsDuringSpawn = false;
+        const spawnImpl = (command, args) => {
+            stagedExistsDuringSpawn = fs.existsSync(command);
+            invocation = { command, args };
+            const child = new EventEmitter();
+            child.stdout = new EventEmitter();
+            child.stderr = new EventEmitter();
+            child.kill = vi.fn();
+            queueMicrotask(() => {
+                fs.writeFileSync(args.at(-1), 'patched');
+                child.emit('close', 0);
+            });
+            return child;
+        };
+
+        const result = await startGamePatch(data.game, data.mods, ['example-id'], null, null, {
+            patcherPath: process.execPath,
+            spawnImpl,
+            stageToolExecutable: true
+        });
+
+        expect(result.patched).toBe(true);
+        expect(invocation.command).not.toBe(process.execPath);
+        expect(invocation.command).toContain('deltamod-csx-');
+        expect(stagedExistsDuringSpawn).toBe(true);
+        expect(fs.existsSync(invocation.command)).toBe(false);
+    });
+
     it('uses a Windows reference base for renamed xdelta targets', async () => {
         const data = fixture();
         fs.mkdirSync(path.join(data.game, 'assets'), { recursive: true });

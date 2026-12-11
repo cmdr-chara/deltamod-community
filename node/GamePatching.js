@@ -1223,12 +1223,11 @@ async function startGamePatch(gamePath, modFolder, mods, logCallback, progressCa
             patcherPath = options.patcherPath || patcherPathFor();
             if (!fs.existsSync(patcherPath)) throw new Error('G3MTool is missing from the tools directory.');
             assertPatchFile(patcherPath, 'G3MTool executable');
-            if (process.platform !== 'win32') fs.chmodSync(patcherPath, 0o755);
         } catch (error) {
             return { patched: false, log: error.message, fullLog: fullLog.text() };
         }
     }
-    const toolOptions = patcherPath ? { ...options, patcherPath } : options;
+    let toolOptions = patcherPath ? { ...options, patcherPath } : options;
 
     if (plan.operationCount === 0) {
         progressCallback?.(100);
@@ -1238,6 +1237,13 @@ async function startGamePatch(gamePath, modFolder, mods, logCallback, progressCa
     const scriptStagingRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'deltamod-csx-'));
     const stagedScripts = [];
     try {
+        if (patcherPath && (!options.spawnImpl || options.stageToolExecutable === true)) {
+            const extension = path.extname(patcherPath);
+            const stagedPatcher = path.join(scriptStagingRoot, `g3mtool-${crypto.randomUUID()}${extension}`);
+            copyPatchFileExclusive(patcherPath, stagedPatcher, 'G3MTool executable');
+            if (process.platform !== 'win32') fs.chmodSync(stagedPatcher, 0o755);
+            toolOptions = { ...options, patcherPath: stagedPatcher };
+        }
         for (const group of plan.scripts) {
             checkPatchCancelled(options.signal);
             stagedScripts.push({
