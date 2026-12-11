@@ -1,4 +1,5 @@
 use super::*;
+use crate::runtime_compatibility::append_bounded_log;
 
 impl Runtime {
     /// Builds validated patch outputs in an owned temporary workspace.
@@ -125,7 +126,7 @@ impl Runtime {
             .then(|| self.tool(ToolKind::UndertaleModCli))
             .transpose()?;
         let staging = tempfile::Builder::new().prefix("deltamod-csx-").tempdir()?;
-        let scripts = self.stage_scripts(
+        let (scripts, script_log) = self.stage_scripts(
             &plan,
             staging.path(),
             utmt.as_ref(),
@@ -158,7 +159,9 @@ impl Runtime {
             &cancelled,
         );
         match result {
-            Ok(full_log) => {
+            Ok(commit_log) => {
+                let mut full_log = script_log;
+                append_bounded_log(&mut full_log, &commit_log);
                 journal.state = "patched".into();
                 journal.completed_at = Some(now_millis().to_string());
                 write_journal(&journal_path, &journal)

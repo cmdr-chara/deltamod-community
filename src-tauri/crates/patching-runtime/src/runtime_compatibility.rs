@@ -321,10 +321,11 @@ impl Runtime {
         operation_id: &str,
         emit: &mut impl FnMut(Progress),
         cancelled: &impl Fn() -> bool,
-    ) -> Result<HashMap<String, PathBuf>, Error> {
+    ) -> Result<(HashMap<String, PathBuf>, String), Error> {
         let groups = grouped(plan, PatchType::Csx);
         let total = groups.len();
         let mut outputs = HashMap::new();
+        let mut full_log = String::new();
         for (index, (target, patches)) in groups.into_iter().enumerate() {
             check_cancel(cancelled)?;
             let tool = tool.ok_or_else(|| Error::Tool("UndertaleModCli is missing".into()))?;
@@ -373,6 +374,7 @@ impl Runtime {
                 &undertale_mod_cli(tool, &input, &output, &staged),
                 cancelled,
             )?;
+            append_bounded_log(&mut full_log, &tool_log);
             if !tool_log.is_empty() {
                 emit(progress_event(
                     operation_id,
@@ -387,7 +389,7 @@ impl Runtime {
                 .map_err(|error| Error::Tool(error.to_string()))?;
             outputs.insert(target, output);
         }
-        Ok(outputs)
+        Ok((outputs, full_log))
     }
 
     #[allow(clippy::too_many_arguments)]
