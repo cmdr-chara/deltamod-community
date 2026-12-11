@@ -160,6 +160,39 @@ function loadSelectedMods(modFolder, selectedIds) {
     return mods;
 }
 
+function snapshotPatchPlanPath(filePath) {
+    const stat = fs.lstatSync(filePath, { bigint: true });
+    return {
+        path: filePath,
+        dev: stat.dev,
+        ino: stat.ino,
+        size: stat.size,
+        mtimeNs: stat.mtimeNs,
+        nlink: stat.nlink,
+        regularFile: stat.isFile()
+    };
+}
+
+function pushPatchPlanSnapshot(filePath, snapshots, snapshotted) {
+    if (snapshotted.has(filePath)) return;
+    snapshotted.add(filePath);
+    snapshots.push(snapshotPatchPlanPath(filePath));
+}
+
+function verifyPatchPlanSnapshot(expected) {
+    const stat = fs.lstatSync(expected.path, { bigint: true });
+    if (stat.isSymbolicLink()
+        || stat.dev !== expected.dev
+        || stat.ino !== expected.ino
+        || stat.size !== expected.size
+        || stat.mtimeNs !== expected.mtimeNs
+        || stat.nlink !== expected.nlink
+        || stat.isFile() !== expected.regularFile
+        || (stat.isFile() && stat.nlink > 1n)) {
+        throw new Error('Patch plan paths changed during validation.');
+    }
+}
+
 function buildPatchPlan(gamePath, modFolder, selectedIds, options = {}) {
     const gameRoot = path.resolve(gamePath);
     const modRoot = path.resolve(modFolder);
@@ -172,6 +205,9 @@ function buildPatchPlan(gamePath, modFolder, selectedIds, options = {}) {
     const scripts = new Map();
     const targetOwners = new Map();
     const candidates = [];
+    const snapshots = [];
+    const snapshotted = new Set();
+    pushPatchPlanSnapshot(gameRoot, snapshots, snapshotted);
 
     for (const mod of mods) {
         for (const patch of mod.patches) {
@@ -180,6 +216,9 @@ function buildPatchPlan(gamePath, modFolder, selectedIds, options = {}) {
             const target = resolveWithin(gameRoot, mappedTarget);
             assertNoLinkedPathComponents(mod.root, patch.patch, 'Patch source path');
             assertNoLinkedPathComponents(gameRoot, mappedTarget, 'Patch target path');
+            pushPatchPlanSnapshot(mod.root, snapshots, snapshotted);
+            pushPatchPlanSnapshot(source, snapshots, snapshotted);
+            if (fs.existsSync(target)) pushPatchPlanSnapshot(target, snapshots, snapshotted);
             const candidate = {
                 type: patch.type,
                 patch: patch.patch,
@@ -259,6 +298,10 @@ function buildPatchPlan(gamePath, modFolder, selectedIds, options = {}) {
         scripts: [...scripts.values()],
         operationCount: direct.length + merged.size + scripts.size
     };
+    Object.defineProperty(plan, '_fallbackSnapshots', {
+        value: snapshots,
+        enumerable: false
+    });
     Object.defineProperty(plan, '_nativeValidationRequest', {
         value: {
             schemaVersion: 1,
@@ -277,6 +320,7 @@ function validatePatchPlanFallback(plan) {
         || plan.operationCount < 0) {
         throw new Error('Patch plan is invalid.');
     }
+    for (const snapshot of plan._fallbackSnapshots || []) verifyPatchPlanSnapshot(snapshot);
     return { operationCount: plan.operationCount };
 }
 

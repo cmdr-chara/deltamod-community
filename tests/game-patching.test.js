@@ -10,6 +10,7 @@ const { afterEach, describe, expect, it } = globalThis;
 const {
     assertCsxPlatformSupported,
     buildPatchPlan,
+    validatePatchPlanFallback,
     restore,
     startGamePatch,
     terminateProcessTree
@@ -98,6 +99,27 @@ describe('patch planning', () => {
         const data = fixture();
         fs.writeFileSync(path.join(data.mod, 'modding.xml'), '<root><patch type="override" patch="../outside.txt" to="data/target.txt"/></root>');
         expect(() => buildPatchPlan(data.game, data.mods, ['example-id'])).toThrow(/traversal|escapes/i);
+    });
+
+    it('fallback approval rejects a source mutated during validation', () => {
+        const data = fixture();
+        const source = path.join(data.mod, 'files', 'replacement.txt');
+        fs.writeFileSync(path.join(data.game, 'data', 'second.txt'), 'second-original');
+        fs.writeFileSync(path.join(data.mod, 'files', 'second.txt'), 'second-replacement');
+        fs.writeFileSync(
+            path.join(data.mod, 'modding.xml'),
+            '<root><patch type="override" patch="files/replacement.txt" to="data/target.txt"/><patch type="override" patch="files/second.txt" to="data/second.txt"/></root>'
+        );
+        let mapped = 0;
+        const plan = buildPatchPlan(data.game, data.mods, ['example-id'], {
+            mapPatchTarget: value => {
+                mapped += 1;
+                if (mapped === 2) fs.writeFileSync(source, 'mutated during validation');
+                return value;
+            }
+        });
+
+        expect(() => validatePatchPlanFallback(plan)).toThrow(/changed during validation/i);
     });
 
     it('applies a platform target mapping before containment checks', () => {
@@ -255,7 +277,7 @@ describe('patch planning', () => {
         });
 
         expect(result.patched).toBe(false);
-        expect(result.log).toMatch(/changed after (?:it|they) were approved/i);
+        expect(result.log).toMatch(/changed (?:after (?:it|they) were approved|during validation)/i);
         expect(fs.readFileSync(gameData, 'utf8')).toBe('FORM-original');
     });
 
