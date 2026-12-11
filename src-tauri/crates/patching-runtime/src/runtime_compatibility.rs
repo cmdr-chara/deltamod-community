@@ -378,7 +378,8 @@ impl Runtime {
                     Some(format!("[UTMT] {tool_log}")),
                 ));
             }
-            regular_file(&output)?;
+            inspect_regular_file_size(&output, MAX_STAGED_ARTIFACT_BYTES)
+                .map_err(|error| Error::Tool(error.to_string()))?;
             outputs.insert(target, output);
         }
         Ok(outputs)

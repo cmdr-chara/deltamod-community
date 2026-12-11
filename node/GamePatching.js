@@ -1192,7 +1192,7 @@ async function runUndertaleModScripts(group, stagingRoot, log, options = {}) {
     });
 
     if (!fs.existsSync(output)) throw new Error('UndertaleModCli did not produce a patched data file.');
-    assertPatchFile(output, 'UndertaleModCli output');
+    patchOutputSize(output, 'UndertaleModCli output');
     return output;
 }
 

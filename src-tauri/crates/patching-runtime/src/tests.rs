@@ -697,6 +697,95 @@ fn main() {
     assert_eq!(fs::read(&target).unwrap(), b"windows-reference");
 }
 
+#[cfg(unix)]
+#[test]
+fn legacy_oversized_utmt_output_stops_before_later_script_groups() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let root = tempfile::tempdir().unwrap();
+    let game = root.path().join("game");
+    let mods = root.path().join("mods");
+    let packet = mods.join("one");
+    let tools = root.path().join("tools");
+    let tool_dir = tools.join("undertale-mod-tool/linux-x64");
+    fs::create_dir_all(&game).unwrap();
+    fs::create_dir_all(&packet).unwrap();
+    fs::create_dir_all(&tool_dir).unwrap();
+    fs::write(game.join("data.win"), b"first-original").unwrap();
+    fs::write(game.join("game.unx"), b"second-original").unwrap();
+    fs::write(packet.join("patch.csx"), b"script").unwrap();
+    fs::write(packet.join("__deltaID.json"), r#"{"uniqueId":"id"}"#).unwrap();
+    fs::write(packet.join("meta.toml"), "[metadata]\nname='Test'\n").unwrap();
+    fs::write(
+        packet.join("modding.xml"),
+        r#"<root><patch type="csx" patch="patch.csx" to="data.win"/><patch type="csx" patch="patch.csx" to="game.unx"/></root>"#,
+    )
+    .unwrap();
+
+    let invocations = root.path().join("utmt-invocations.log");
+    let tool = tool_dir.join("UndertaleModCli");
+    let fake_source = root.path().join("fake-utmt.rs");
+    fs::write(
+        &fake_source,
+        format!(
+            r#"use std::{{env, fs}};
+fn main() {{
+    let args = env::args().skip(1).collect::<Vec<_>>();
+    fs::write(r"{}", args.join("\n")).unwrap();
+    let output = args.iter().position(|arg| arg == "--output").map(|index| &args[index + 1]).unwrap();
+    fs::File::create(output)
+        .unwrap()
+        .set_len(8 * 1024 * 1024 * 1024 + 1)
+        .unwrap();
+}}
+"#,
+            invocations.display()
+        ),
+    )
+    .unwrap();
+    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let compilation = std::process::Command::new(rustc)
+        .arg(&fake_source)
+        .arg("-o")
+        .arg(&tool)
+        .output()
+        .unwrap();
+    assert!(
+        compilation.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compilation.stderr)
+    );
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let runtime = Runtime {
+        game_root: game.clone(),
+        mod_root: mods,
+        tools_root: tools,
+        hash_cache_path: root.path().join("hash.json"),
+        reference_root: None,
+        platform: PatchPlatform::Linux,
+        platform_name: "linux".into(),
+        arch: "x64".into(),
+        definition: PlatformDefinition {
+            data_files: vec!["data.win".into(), "game.unx".into()],
+            patch_layout: "windows-root".into(),
+            content_root: None,
+        },
+    };
+    let result = runtime.patch(&["id".into()], "patch-csx", |_| {}, || false);
+
+    assert!(result.is_err());
+    assert_eq!(
+        fs::read_to_string(invocations)
+            .unwrap()
+            .matches("load")
+            .count(),
+        1
+    );
+    assert_eq!(fs::read(game.join("data.win")).unwrap(), b"first-original");
+    assert_eq!(fs::read(game.join("game.unx")).unwrap(), b"second-original");
+}
+
 #[test]
 fn legacy_mixed_merge_group_with_xdelta_requires_a_reference_base() {
     let root = tempfile::tempdir().unwrap();

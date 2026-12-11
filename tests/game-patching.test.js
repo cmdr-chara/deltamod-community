@@ -782,9 +782,12 @@ describe('patch planning', () => {
         const data = fixture();
         const gameData = path.join(data.game, 'data.win');
         fs.writeFileSync(gameData, 'FORM-original');
+        fs.writeFileSync(path.join(data.game, 'game.unx'), 'FORM-second');
         fs.writeFileSync(path.join(data.mod, 'files', 'patch.csx'), 'script');
-        fs.writeFileSync(path.join(data.mod, 'modding.xml'), '<root><patch type="csx" patch="files/patch.csx" to="data.win"/></root>');
+        fs.writeFileSync(path.join(data.mod, 'modding.xml'), '<root><patch type="csx" patch="files/patch.csx" to="data.win"/><patch type="csx" patch="files/patch.csx" to="game.unx"/></root>');
+        let spawnCount = 0;
         const spawnImpl = (command, args) => {
+            spawnCount += 1;
             const child = new EventEmitter();
             child.stdout = new EventEmitter();
             child.stderr = new EventEmitter();
@@ -807,7 +810,9 @@ describe('patch planning', () => {
 
         expect(result.patched).toBe(false);
         expect(result.log).toMatch(/artifact size limit|total size limit/i);
+        expect(spawnCount).toBe(1);
         expect(fs.readFileSync(gameData, 'utf8')).toBe('FORM-original');
+        expect(fs.readFileSync(path.join(data.game, 'game.unx'), 'utf8')).toBe('FORM-second');
     });
 
     it('waits for UndertaleModCli output streams before reporting failure', async () => {

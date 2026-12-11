@@ -34,9 +34,9 @@ use deltamod_product_contracts::{
 };
 use deltamod_tools_runtime::{
     copy_relative_regular_file_verified, g3m_apply, g3m_merge, inspect_regular_file,
-    inspect_relative_regular_file, read_relative_regular_file, run_bounded_with_cancel_probe,
-    undertale_mod_cli, verify_tool, RuntimeError as ToolRuntimeError, ToolKind, ToolPath,
-    DEFAULT_TIMEOUT, MAX_OUTPUT_BYTES,
+    inspect_regular_file_size, inspect_relative_regular_file, read_relative_regular_file,
+    run_bounded_with_cancel_probe, undertale_mod_cli, verify_tool,
+    RuntimeError as ToolRuntimeError, ToolKind, ToolPath, DEFAULT_TIMEOUT, MAX_OUTPUT_BYTES,
 };
 use deltamod_updater_launch_runtime::{GameRuntime, LaunchDisposition};
 use serde::{Deserialize, Serialize};
@@ -479,13 +479,6 @@ fn run_tool(
         )));
     }
     Ok(combined)
-}
-fn regular_file(path: &Path) -> Result<(), Error> {
-    let m = fs::symlink_metadata(path)?;
-    if !m.is_file() || m.file_type().is_symlink() {
-        return Err(Error::Tool("output is not a regular file".into()));
-    }
-    Ok(())
 }
 fn verify_approved_source(patch: &Patch) -> Result<(), Error> {
     let relative = checked_relative(&patch.candidate.patch).map_err(|_| Error::InvalidTarget)?;
