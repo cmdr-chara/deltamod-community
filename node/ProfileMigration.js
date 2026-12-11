@@ -332,13 +332,45 @@ async function copyFileWithRetries(source, destination, options) {
 }
 
 async function hashFile(filePath, signal) {
-    const hash = crypto.createHash('sha256');
-    const stream = fs.createReadStream(filePath);
-    for await (const chunk of stream) {
-        checkCancelled(signal);
-        hash.update(chunk);
+    const pathBefore = await fs.promises.lstat(filePath, { bigint: true });
+    validateCopySourceStats(pathBefore, filePath);
+    const input = await fs.promises.open(filePath, 'r');
+    try {
+        const openedBefore = await input.stat({ bigint: true });
+        validateCopySourceStats(openedBefore, filePath);
+        if (copySourceStatsChanged(pathBefore, openedBefore)) {
+            throw new ProfileMigrationError(
+                'UNSAFE_PROFILE_ENTRY',
+                `The source profile entry changed before it could be hashed: ${filePath}`,
+                { source: filePath }
+            );
+        }
+        const hash = crypto.createHash('sha256');
+        const buffer = Buffer.allocUnsafe(1024 * 1024);
+        let position = 0;
+        for (;;) {
+            checkCancelled(signal);
+            const { bytesRead } = await input.read(buffer, 0, buffer.length, position);
+            if (bytesRead === 0) break;
+            hash.update(buffer.subarray(0, bytesRead));
+            position += bytesRead;
+        }
+        const openedAfter = await input.stat({ bigint: true });
+        const pathAfter = await fs.promises.lstat(filePath, { bigint: true });
+        validateCopySourceStats(openedAfter, filePath);
+        validateCopySourceStats(pathAfter, filePath);
+        if (copySourceStatsChanged(openedBefore, openedAfter)
+            || copySourceStatsChanged(openedAfter, pathAfter)) {
+            throw new ProfileMigrationError(
+                'UNSAFE_PROFILE_ENTRY',
+                `The source profile entry changed while it was being hashed: ${filePath}`,
+                { source: filePath }
+            );
+        }
+        return hash.digest('hex');
+    } finally {
+        await input.close().catch(() => {});
     }
-    return hash.digest('hex');
 }
 
 async function filesMatch(first, second) {

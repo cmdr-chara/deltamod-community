@@ -216,6 +216,31 @@ describe('profile inspection and import', () => {
         )).toBe('community-image');
     });
 
+    it('detects a source mutation before hashing it for the manifest', async () => {
+        const appData = makeDirectory('deltamod-hash-race');
+        const source = createOfficialProfile(appData);
+        const destination = path.join(appData, 'Deltamod Community');
+        const themeFile = path.join(source, 'customThemes', 'data', 'custom.theme.json');
+        const originalOpen = fs.promises.open;
+        let triggered = false;
+        fs.promises.open = async (target, ...args) => {
+            if (!triggered && path.resolve(String(target)) === themeFile) {
+                triggered = true;
+                fs.writeFileSync(themeFile, '{"mutated":true}');
+            }
+            return originalOpen.call(fs.promises, target, ...args);
+        };
+
+        try {
+            await expect(importProfile({ sourceRoot: source, destinationRoot: destination }))
+                .rejects.toMatchObject({ code: 'UNSAFE_PROFILE_ENTRY' });
+        } finally {
+            fs.promises.open = originalOpen;
+        }
+        expect(triggered).toBe(true);
+        expect(fs.existsSync(path.join(destination, 'customThemes', 'data', 'custom.theme.json'))).toBe(false);
+    });
+
     it('fails closed instead of overwriting a racing renamed mod file', async () => {
         const appData = makeDirectory('deltamod-copy-race');
         const source = createOfficialProfile(appData);
