@@ -29,6 +29,8 @@ const MAX_VARIANT_BYTES = 4_096;
 const MAX_MANIFEST_NODES = 50_000;
 const MAX_PLAN_PATCHES = 10_000;
 const MAX_PLAN_STRING_BYTES = 32_768;
+const MAX_STAGED_ARTIFACT_BYTES = 8n * 1024n * 1024n * 1024n;
+const MAX_STAGED_TOTAL_BYTES = 32n * 1024n * 1024n * 1024n;
 const MAX_TRANSACTION_OPERATIONS = 10_000;
 const MAX_TRANSACTION_STRING_BYTES = 32_768;
 const MAX_SCRIPT_RESOURCE_ENTRIES = 50_000;
@@ -354,6 +356,7 @@ function buildPatchPlan(gamePath, modFolder, selectedIds, options = {}) {
     const candidates = [];
     const snapshots = [];
     const snapshotted = new Set();
+    let remainingPatchBytes = MAX_STAGED_TOTAL_BYTES;
     pushPatchPlanSnapshot(gameRoot, snapshots, snapshotted);
 
     for (const mod of mods) {
@@ -383,6 +386,11 @@ function buildPatchPlan(gamePath, modFolder, selectedIds, options = {}) {
             candidates.push(candidate);
             const targetKey = process.platform === 'win32' ? target.toLowerCase() : target;
             assertPatchFile(source, `Patch source "${patch.patch}"`);
+            const sourceSize = fs.lstatSync(source, { bigint: true }).size;
+            if (sourceSize > MAX_STAGED_ARTIFACT_BYTES || sourceSize > remainingPatchBytes) {
+                throw new Error('Patch plan exceeds the supported artifact size limits.');
+            }
+            remainingPatchBytes -= sourceSize;
             if (fs.existsSync(target)) assertPatchFile(target, `Patch target "${patch.to}"`);
 
             if (patch.type === 'csx') {

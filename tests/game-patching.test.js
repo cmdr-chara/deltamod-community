@@ -205,6 +205,24 @@ describe('patch planning', () => {
         expect(plan.operationCount).toBe(3);
     });
 
+    it('rejects patch sources over native artifact and total size limits', () => {
+        let data = fixture();
+        const oversized = path.join(data.mod, 'files', 'replacement.txt');
+        fs.truncateSync(oversized, 8 * 1024 * 1024 * 1024 + 1);
+        fs.writeFileSync(path.join(data.mod, 'modding.xml'), '<root><patch type="override" patch="files/replacement.txt" to="new.txt"/></root>');
+        expect(() => buildPatchPlan(data.game, data.mods, ['example-id'])).toThrow(/artifact size limits/i);
+
+        data = fixture();
+        for (let index = 0; index < 5; index += 1) {
+            const name = `large-${index}.bin`;
+            const file = path.join(data.mod, 'files', name);
+            fs.writeFileSync(file, '');
+            fs.truncateSync(file, 7 * 1024 * 1024 * 1024);
+        }
+        fs.writeFileSync(path.join(data.mod, 'modding.xml'), `<root>${Array.from({ length: 5 }, (_, index) => `<patch type="override" patch="files/large-${index}.bin" to="large-${index}.bin"/>`).join('')}</root>`);
+        expect(() => buildPatchPlan(data.game, data.mods, ['example-id'])).toThrow(/artifact size limits/i);
+    });
+
     it('rejects conflicts between direct, merge, and CSX patch groups', () => {
         const data = fixture();
         fs.writeFileSync(path.join(data.mod, 'files', 'patch.csx'), 'script');
