@@ -357,7 +357,7 @@ describe('patch planning', () => {
             child.stderr = new EventEmitter();
             child.kill = vi.fn();
             queueMicrotask(() => {
-                fs.writeFileSync(path.join(options.cwd, args.at(-1)), 'patched');
+                fs.writeFileSync(args.at(-1), 'patched');
                 child.emit('close', 0);
             });
             return child;
@@ -376,6 +376,8 @@ describe('patch planning', () => {
         }
 
         expect(invocation.command).toBe(process.execPath);
+        expect(path.isAbsolute(invocation.args.at(-1))).toBe(true);
+        expect(invocation.args.at(-1)).not.toBe(path.join(data.game, 'data', 'target.txt'));
         expect(invocation.options.env).not.toHaveProperty('NEXUS_API_KEY');
         expect(invocation.options.env).not.toHaveProperty('PATCH_TEST_BENIGN_VARIABLE');
         expect(invocation.options.env.PATH).toBe(process.env.PATH);

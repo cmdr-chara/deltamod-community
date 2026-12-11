@@ -1190,6 +1190,8 @@ async function startGamePatch(gamePath, modFolder, mods, logCallback, progressCa
                 path.join(BACKUP_DIRECTORY_NAME, journal.transactionId, group.relativeTarget),
                 { mustExist: true }
             );
+            const extension = path.extname(group.target) || '.win';
+            const output = path.join(scriptStagingRoot, `merge-${crypto.randomUUID()}${extension}`);
             if (group.patches.length > 1) {
                 await g3mtool(log, [
                     'patch',
@@ -1197,7 +1199,7 @@ async function startGamePatch(gamePath, modFolder, mods, logCallback, progressCa
                     backup,
                     ...group.patches.map(patch => patch.source),
                     '-a',
-                    group.target
+                    output
                 ], gamePath, toolOptions);
             } else {
                 await g3mtool(log, [
@@ -1205,10 +1207,16 @@ async function startGamePatch(gamePath, modFolder, mods, logCallback, progressCa
                     'apply',
                     path.relative(gamePath, backup),
                     group.patches[0].source,
-                    path.relative(gamePath, group.target)
+                    output
                 ], gamePath, toolOptions);
             }
-            verifyProducedOutput(group.target, `Patch output "${group.relativeTarget}"`);
+            verifyProducedOutput(output, `Patch output "${group.relativeTarget}"`);
+            copyPatchFileExclusive(
+                output,
+                group.target,
+                'G3MTool output',
+                sha256File(output)
+            );
             completed += 1;
             progress();
         }
