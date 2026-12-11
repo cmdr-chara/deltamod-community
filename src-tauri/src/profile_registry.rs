@@ -120,7 +120,12 @@ impl ProfileRegistry {
                 }
                 let name = entry.file_name().to_string_lossy().into_owned();
                 let (prefix, generation, expected_digest) = parse_generation_filename(&name)?;
-                let bytes = fs::read(entry.path()).ok()?;
+                let bytes = deltamod_tools_runtime::read_relative_regular_file(
+                    &self.root,
+                    Path::new(&name),
+                    MAX_LOCKFILE_BYTES,
+                )
+                .ok()?;
                 let input = std::str::from_utf8(&bytes).ok()?;
                 if digest_id(input) != expected_digest {
                     return None;
@@ -262,6 +267,33 @@ mod tests {
             .collect::<Vec<_>>();
         assert!(names.iter().all(|name| !name.contains("profile-a")));
         assert_eq!(names.len(), 2);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hardlinked_lockfiles_are_ignored() {
+        let root = std::env::temp_dir().join(format!(
+            "deltamod-profile-registry-links-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let registry = ProfileRegistry::open(&root).unwrap();
+        registry.save(&lockfile("profile-linked")).unwrap();
+        let store = root.join("lifecycle-profiles-v1");
+        let stored = std::fs::read_dir(&store)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let shared = root.join("shared.lock.json");
+        std::fs::rename(&stored, &shared).unwrap();
+        std::fs::hard_link(&shared, &stored).unwrap();
+
+        assert!(registry.get("profile-linked").is_none());
+        assert!(registry.list().is_empty());
         std::fs::remove_dir_all(root).unwrap();
     }
 
