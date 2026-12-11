@@ -75,7 +75,11 @@ where
         {
             continue;
         }
-        let Ok(identity_bytes) = std::fs::read(&identity_path) else {
+        let Ok(identity_bytes) = deltamod_tools_runtime::read_relative_regular_file(
+            &root,
+            std::path::Path::new("__deltaID.json"),
+            64 * 1024,
+        ) else {
             continue;
         };
         let Ok(identity) = serde_json::from_slice::<Value>(&identity_bytes) else {
@@ -95,7 +99,11 @@ where
         {
             continue;
         }
-        let Ok(icon) = std::fs::read(icon_path) else {
+        let Ok(icon) = deltamod_tools_runtime::read_relative_regular_file(
+            &root,
+            std::path::Path::new("icon.png"),
+            4 * 1024 * 1024,
+        ) else {
             continue;
         };
         if !icon.starts_with(b"\x89PNG\r\n\x1a\n") {
@@ -976,6 +984,39 @@ mod tests {
         assert!(image
             .as_deref()
             .is_some_and(|value| value.starts_with("data:image/png;base64,")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn legacy_mod_image_ignores_hardlinked_packet_files() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "deltamod-mod-image-links-{}-{nonce}",
+            std::process::id()
+        ));
+        let target = root.join("target");
+        std::fs::create_dir_all(&target).unwrap();
+        let shared_identity = root.join("shared-identity.json");
+        let shared_icon = root.join("shared-icon.png");
+        std::fs::write(&shared_identity, br#"{"uniqueId":"target-uid"}"#).unwrap();
+        std::fs::write(&shared_icon, b"\x89PNG\r\n\x1a\n").unwrap();
+        std::fs::hard_link(&shared_identity, target.join("__deltaID.json")).unwrap();
+        std::fs::write(target.join("icon.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+        assert!(legacy_mod_image_from_roots(vec![target.clone()], "target-uid").is_none());
+
+        std::fs::remove_file(target.join("__deltaID.json")).unwrap();
+        std::fs::write(
+            target.join("__deltaID.json"),
+            br#"{"uniqueId":"target-uid"}"#,
+        )
+        .unwrap();
+        std::fs::remove_file(target.join("icon.png")).unwrap();
+        std::fs::hard_link(&shared_icon, target.join("icon.png")).unwrap();
+        assert!(legacy_mod_image_from_roots(vec![target], "target-uid").is_none());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
