@@ -56,6 +56,79 @@ fn copy_absolute_exclusive_verified(
     copy_exclusive_verified(parent, Path::new(name), target, expected_sha256)
 }
 
+struct PrivateG3mOutput {
+    _scratch: TempDir,
+    path: PathBuf,
+    sha256: String,
+    log: String,
+}
+
+fn g3m_data_extension(target: &Path) -> &'static str {
+    match target
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("ios") => "ios",
+        Some("unx") => "unx",
+        Some("droid") => "droid",
+        _ => "win",
+    }
+}
+
+fn run_g3m_private_group(
+    tool: &ToolPath,
+    backup_path: &Path,
+    patches: &[&Patch],
+    target: &Path,
+    cancelled: &impl Fn() -> bool,
+) -> Result<PrivateG3mOutput, Error> {
+    let scratch = tempfile::Builder::new().prefix("deltamod-g3m-").tempdir()?;
+    let data_extension = g3m_data_extension(target);
+    let base_copy = scratch.path().join(format!("base.{data_extension}"));
+    copy_absolute_exclusive_verified(backup_path, &base_copy, None)?;
+
+    let mut patch_copies = Vec::with_capacity(patches.len());
+    for (index, patch) in patches.iter().enumerate() {
+        let relative =
+            checked_relative(&patch.candidate.patch).map_err(|_| Error::InvalidTarget)?;
+        if patch.candidate.mod_root.join(&relative) != patch.source {
+            return Err(Error::Plan(format!(
+                "Patch source \"{}\" changed after approval",
+                patch.candidate.patch
+            )));
+        }
+        let extension = match patch.candidate.patch_type {
+            PatchType::G3mPatch => "g3mpatch",
+            _ => "xdelta",
+        };
+        let copy = scratch.path().join(format!("patch-{index:03}.{extension}"));
+        copy_exclusive_verified(
+            &patch.candidate.mod_root,
+            &relative,
+            &copy,
+            Some(&patch.source_sha256),
+        )?;
+        patch_copies.push(copy);
+    }
+
+    let output = scratch.path().join(format!("output.{data_extension}"));
+    let spec = match patch_copies.as_slice() {
+        [single] => g3m_apply(tool, scratch.path(), &base_copy, single, &output),
+        many => g3m_merge(tool, scratch.path(), &base_copy, many, &output),
+    };
+    let log = run_tool(&spec, cancelled)?;
+    let inspected = inspect_regular_file(&output, MAX_STAGED_ARTIFACT_BYTES)
+        .map_err(|error| Error::Tool(error.to_string()))?;
+    Ok(PrivateG3mOutput {
+        _scratch: scratch,
+        path: output,
+        sha256: inspected.sha256().to_owned(),
+        log,
+    })
+}
+
 impl Runtime {
     /// Migration bridge for the Tauri shell: output construction and approval
     /// use the hardened staging path (G3MTool runs only on private copies),
@@ -327,28 +400,15 @@ impl Runtime {
                 .join(".deltamod-community-patch-backups")
                 .join(&journal.transaction_id)
                 .join(checked_relative(&target).map_err(|_| Error::InvalidTarget)?);
-            let backup_relative = Path::new(".deltamod-community-patch-backups")
-                .join(&journal.transaction_id)
-                .join(checked_relative(&target).map_err(|_| Error::InvalidTarget)?);
             let tool = g3m.ok_or_else(|| Error::Tool("G3MTool is missing".into()))?;
-            let spec = if patches.len() == 1 {
-                g3m_apply(
-                    tool,
-                    &plan.game_root,
-                    &backup_relative,
-                    &patch.source,
-                    Path::new(&target),
-                )
-            } else {
-                g3m_merge(
-                    tool,
-                    &plan.game_root,
-                    &backup_path,
-                    &patches.iter().map(|p| p.source.clone()).collect::<Vec<_>>(),
-                    &patch.target,
-                )
-            };
-            let output = run_tool(&spec, cancelled)?;
+            let produced =
+                run_g3m_private_group(tool, &backup_path, &patches, &patch.target, cancelled)?;
+            copy_absolute_exclusive_verified(
+                &produced.path,
+                &patch.target,
+                Some(&produced.sha256),
+            )?;
+            let output = produced.log;
             let event_output = (!output.is_empty()).then(|| format!("[G3MTOOL] {output}"));
             full_log.push_str(&output);
             completed += 1;

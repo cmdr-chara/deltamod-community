@@ -432,6 +432,99 @@ fn direct_patch_is_journaled_and_restorable() {
     assert_eq!(fs::read(game.join("data.win")).unwrap(), b"original");
 }
 
+#[cfg(unix)]
+#[test]
+fn legacy_g3m_output_is_produced_in_scratch_before_publication() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let root = tempfile::tempdir().unwrap();
+    let game = root.path().join("game");
+    let mods = root.path().join("mods");
+    let packet = mods.join("one");
+    let tools = root.path().join("tools");
+    let tool_dir = tools.join("g3mtool/linux-x64");
+    fs::create_dir_all(&game).unwrap();
+    fs::create_dir_all(&packet).unwrap();
+    fs::create_dir_all(&tool_dir).unwrap();
+    fs::write(game.join("data.win"), b"original").unwrap();
+    fs::write(packet.join("patch.xdelta"), b"patch").unwrap();
+    fs::write(packet.join("__deltaID.json"), r#"{"uniqueId":"id"}"#).unwrap();
+    fs::write(
+        packet.join("meta.toml"),
+        "[metadata]
+name='Test'
+",
+    )
+    .unwrap();
+    fs::write(
+        packet.join("modding.xml"),
+        r#"<root><patch type="xdelta" patch="patch.xdelta" to="data.win"/></root>"#,
+    )
+    .unwrap();
+    let args_log = root.path().join("g3m-args.log");
+    let tool = tool_dir.join("G3MTool");
+    let fake_source = root.path().join("fake-g3m.rs");
+    fs::write(
+        &fake_source,
+        format!(
+            r#"use std::{{env, fs}};
+fn main() {{
+    let args = env::args().skip(1).collect::<Vec<_>>();
+    fs::write(r"{}", args.join("\n")).unwrap();
+    fs::write(args.last().unwrap(), b"patched").unwrap();
+}}
+"#,
+            args_log.display()
+        ),
+    )
+    .unwrap();
+    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let compilation = std::process::Command::new(rustc)
+        .arg(&fake_source)
+        .arg("-o")
+        .arg(&tool)
+        .output()
+        .unwrap();
+    assert!(
+        compilation.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compilation.stderr)
+    );
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let runtime = Runtime {
+        game_root: game.clone(),
+        mod_root: mods,
+        tools_root: tools,
+        hash_cache_path: root.path().join("hash.json"),
+        reference_root: None,
+        platform: PatchPlatform::Linux,
+        platform_name: "linux".into(),
+        arch: "x64".into(),
+        definition: PlatformDefinition {
+            data_files: vec!["data.win".into()],
+            patch_layout: "windows-root".into(),
+            content_root: None,
+        },
+    };
+    assert!(
+        runtime
+            .patch(&["id".into()], "patch-g3m", |_| {}, || false)
+            .unwrap()
+            .patched
+    );
+    assert_eq!(fs::read(game.join("data.win")).unwrap(), b"patched");
+
+    let args = fs::read_to_string(args_log).unwrap();
+    let lines = args.lines().collect::<Vec<_>>();
+    assert_eq!(lines[0], "patch");
+    assert_eq!(lines[1], "apply");
+    assert!(lines[2].contains("deltamod-g3m-"));
+    assert!(lines[3].contains("deltamod-g3m-"));
+    assert!(lines[4].contains("deltamod-g3m-"));
+    assert_ne!(lines[4], game.join("data.win").to_string_lossy());
+}
+
 #[test]
 fn tauri_compatibility_path_publishes_only_verified_staged_output() {
     let root = tempfile::tempdir().unwrap();
