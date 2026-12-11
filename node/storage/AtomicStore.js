@@ -17,6 +17,7 @@ function writeFileAtomicSync(filePath, contents, options = {}) {
     const tempPath = temporaryName(filePath);
     const backupPath = `${filePath}.backup`;
     let descriptor;
+    let backupTempPath = null;
 
     try {
         descriptor = fs.openSync(tempPath, 'wx', 0o600);
@@ -26,16 +27,37 @@ function writeFileAtomicSync(filePath, contents, options = {}) {
         descriptor = null;
 
         if (options.backup !== false && fs.existsSync(filePath)) {
-            fs.copyFileSync(filePath, backupPath);
+            backupTempPath = temporaryName(backupPath);
+            const sourceMode = fs.statSync(filePath).mode & 0o777;
+            const backupDescriptor = fs.openSync(backupTempPath, 'wx', sourceMode);
+            try {
+                fs.writeFileSync(backupDescriptor, fs.readFileSync(filePath));
+                fs.fsyncSync(backupDescriptor);
+            } finally {
+                fs.closeSync(backupDescriptor);
+            }
+            fs.renameSync(backupTempPath, backupPath);
+            backupTempPath = null;
         }
 
         fs.renameSync(tempPath, filePath);
+        if (process.platform !== 'win32') {
+            const directoryDescriptor = fs.openSync(parent, 'r');
+            try {
+                fs.fsyncSync(directoryDescriptor);
+            } finally {
+                fs.closeSync(directoryDescriptor);
+            }
+        }
         return filePath;
     } catch (error) {
         if (descriptor !== undefined && descriptor !== null) {
             try { fs.closeSync(descriptor); } catch {}
         }
         try { fs.rmSync(tempPath, { force: true }); } catch {}
+        if (backupTempPath) {
+            try { fs.rmSync(backupTempPath, { force: true }); } catch {}
+        }
         throw error;
     }
 }
