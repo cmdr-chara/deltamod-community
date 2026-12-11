@@ -309,7 +309,9 @@ describe('patch planning', () => {
 
         const originalCopyFile = fs.copyFileSync;
         fs.copyFileSync = vi.fn((source, destination, mode) => {
-            if (source === gameData) throw new Error('CSX input staging must not copy through paths');
+            if (source === gameData || String(source).startsWith(`${data.mod}${path.sep}`)) {
+                throw new Error('CSX staging must not copy through paths');
+            }
             return originalCopyFile.call(fs, source, destination, mode);
         });
         let result;

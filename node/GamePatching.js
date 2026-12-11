@@ -638,7 +638,7 @@ function copyTreeSnapshot(source, destination) {
         if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) {
             throw new Error(`Script resource changed while it was being staged: ${entry.relative}`);
         }
-        fs.copyFileSync(entry.absolute, target, fs.constants.COPYFILE_EXCL);
+        copyPatchFileExclusive(entry.absolute, target, `Script resource "${entry.relative}"`);
     }
 }
 
