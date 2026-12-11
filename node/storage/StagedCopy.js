@@ -6,7 +6,10 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { runNativeStagedCopy } = require('./NativeStagedCopy');
+const { validateRelativePath } = require('../security/PathSecurity');
 
+const MAX_SOURCE_ENTRIES = 50_000;
+const MAX_SOURCE_PATH_BYTES = 32_768;
 class StagedCopyError extends Error {
     constructor(code, message, details = {}) {
         super(message);
@@ -36,10 +39,56 @@ function sameDirectorySnapshot(left, right) {
         && left.dev === right.dev && left.ino === right.ino && left.birthtimeMs === right.birthtimeMs;
 }
 
-async function inspectSourceTree(sourceRoot, signal) {
+function sourceSnapshot(stats, type) {
+    return {
+        dev: stats.dev,
+        ino: stats.ino,
+        size: stats.size,
+        mtimeMs: stats.mtimeMs,
+        nlink: stats.nlink,
+        mode: stats.mode,
+        type
+    };
+}
+
+function sameSourceSnapshot(left, right) {
+    return left.type === right.type
+        && left.dev === right.dev
+        && left.ino === right.ino
+        && left.size === right.size
+        && left.mtimeMs === right.mtimeMs
+        && left.nlink === right.nlink
+        && left.mode === right.mode;
+}
+
+function validateSourceName(name, absolute) {
+    let normalized;
+    try {
+        normalized = validateRelativePath(name);
+    } catch {
+        normalized = null;
+    }
+    if (normalized !== name || normalized.split(path.sep).length !== 1) {
+        throw new StagedCopyError(
+            'SOURCE_ENTRY_UNSUPPORTED',
+            `Unsafe source entry name: ${name}`,
+            { source: absolute }
+        );
+    }
+}
+
+function sourceOverflow(absolute) {
+    return new StagedCopyError(
+        'SOURCE_OVERFLOW',
+        'Source size or count exceeds the supported limit.',
+        { source: absolute }
+    );
+}
+
+async function inspectSourceTreeInternal(sourceRoot, signal) {
     const source = path.resolve(sourceRoot);
     const stats = await fs.promises.lstat(source);
-    if (!stats.isDirectory()) {
+    if (!stats.isDirectory() || stats.isSymbolicLink()) {
         throw new StagedCopyError('SOURCE_NOT_DIRECTORY', 'The selected source is not a directory.', { source });
     }
 
@@ -62,8 +111,13 @@ async function inspectSourceTree(sourceRoot, signal) {
 
         for (const entry of entries) {
             checkCancelled(signal);
+            validateSourceName(entry.name, path.join(current.absolute, entry.name));
             const absolute = path.join(current.absolute, entry.name);
             const relative = path.join(current.relative, entry.name);
+            if (Buffer.byteLength(relative.replaceAll(path.sep, '/'), 'utf8') > MAX_SOURCE_PATH_BYTES
+                || files.length >= MAX_SOURCE_ENTRIES) {
+                throw sourceOverflow(absolute);
+            }
             const entryStats = await fs.promises.lstat(absolute);
             if (entryStats.isSymbolicLink() || (entryStats.isFile() && entryStats.nlink > 1)) {
                 throw new StagedCopyError(
@@ -73,11 +127,26 @@ async function inspectSourceTree(sourceRoot, signal) {
                 );
             }
             if (entryStats.isDirectory()) {
-                files.push({ type: 'directory', absolute, relative, size: 0 });
+                files.push({
+                    type: 'directory',
+                    absolute,
+                    relative,
+                    size: 0,
+                    snapshot: sourceSnapshot(entryStats, 'directory')
+                });
                 queue.push({ absolute, relative });
             } else if (entryStats.isFile()) {
-                files.push({ type: 'file', absolute, relative, size: entryStats.size });
                 totalBytes += entryStats.size;
+                if (!Number.isSafeInteger(entryStats.size) || !Number.isSafeInteger(totalBytes)) {
+                    throw sourceOverflow(absolute);
+                }
+                files.push({
+                    type: 'file',
+                    absolute,
+                    relative,
+                    size: entryStats.size,
+                    snapshot: sourceSnapshot(entryStats, 'file')
+                });
             } else {
                 throw new StagedCopyError(
                     'SOURCE_ENTRY_UNSUPPORTED',
@@ -92,8 +161,70 @@ async function inspectSourceTree(sourceRoot, signal) {
         sourceRoot: source,
         entries: files,
         fileCount: files.filter(entry => entry.type === 'file').length,
-        totalBytes
+        totalBytes,
+        rootSnapshot: sourceSnapshot(stats, 'directory')
     };
+}
+
+function publicInventory(inventory) {
+    return {
+        sourceRoot: inventory.sourceRoot,
+        entries: inventory.entries.map(({ snapshot, ...entry }) => entry),
+        fileCount: inventory.fileCount,
+        totalBytes: inventory.totalBytes
+    };
+}
+
+async function inspectSourceTree(sourceRoot, signal) {
+    return publicInventory(await inspectSourceTreeInternal(sourceRoot, signal));
+}
+
+async function verifySourceEntry(entry) {
+    let stats;
+    try {
+        stats = await fs.promises.lstat(entry.absolute);
+    } catch {
+        throw new StagedCopyError('SOURCE_CHANGED', 'The source changed during copying.', { source: entry.absolute });
+    }
+    if (stats.isSymbolicLink() || !sameSourceSnapshot(sourceSnapshot(stats, entry.type), entry.snapshot)) {
+        throw new StagedCopyError('SOURCE_CHANGED', 'The source changed during copying.', { source: entry.absolute });
+    }
+}
+
+function sameInventoryShape(current, expected) {
+    return current.fileCount === expected.fileCount
+        && current.totalBytes === expected.totalBytes
+        && current.entries.length === expected.entries.length
+        && sameSourceSnapshot(current.rootSnapshot, expected.rootSnapshot)
+        && current.entries.every((entry, index) => {
+            const original = expected.entries[index];
+            return entry.type === original.type
+                && entry.relative === original.relative
+                && entry.size === original.size
+                && sameSourceSnapshot(entry.snapshot, original.snapshot);
+        });
+}
+
+async function verifySourceTree(inventory) {
+    let rootStats;
+    try {
+        rootStats = await fs.promises.lstat(inventory.sourceRoot);
+    } catch {
+        throw new StagedCopyError('SOURCE_CHANGED', 'The source changed during copying.', { source: inventory.sourceRoot });
+    }
+    if (rootStats.isSymbolicLink() || !sameSourceSnapshot(sourceSnapshot(rootStats, 'directory'), inventory.rootSnapshot)) {
+        throw new StagedCopyError('SOURCE_CHANGED', 'The source changed during copying.', { source: inventory.sourceRoot });
+    }
+    for (const entry of inventory.entries) await verifySourceEntry(entry);
+    let current;
+    try {
+        current = await inspectSourceTreeInternal(inventory.sourceRoot);
+    } catch {
+        throw new StagedCopyError('SOURCE_CHANGED', 'The source changed during copying.', { source: inventory.sourceRoot });
+    }
+    if (!sameInventoryShape(current, inventory)) {
+        throw new StagedCopyError('SOURCE_CHANGED', 'The source changed during copying.', { source: inventory.sourceRoot });
+    }
 }
 
 async function availableBytesFor(target) {
@@ -130,6 +261,12 @@ async function copyFileWithProgress(source, destination, context) {
                 context.signal?.addEventListener('abort', abort, { once: true });
                 input.on('data', chunk => {
                     currentFileBytes += chunk.length;
+                    if (currentFileBytes > context.expectedSize) {
+                        const error = new StagedCopyError('SOURCE_CHANGED', 'The source changed during copying.', { source });
+                        input.destroy(error);
+                        output.destroy(error);
+                        return;
+                    }
                     context.onProgress?.({
                         operationId: context.operationId,
                         phase: 'copy',
@@ -144,11 +281,19 @@ async function copyFileWithProgress(source, destination, context) {
                 output.on('close', () => context.signal?.removeEventListener('abort', abort));
                 input.pipe(output);
             });
+            if (currentFileBytes !== context.expectedSize) {
+                throw new StagedCopyError('SOURCE_CHANGED', 'The source changed during copying.', { source });
+            }
+            await verifySourceEntry({
+                absolute: source,
+                type: 'file',
+                snapshot: context.snapshot
+            });
             return;
         } catch (error) {
             lastError = error;
             await fs.promises.rm(destination, { force: true });
-            if (error.code === 'COPY_CANCELLED') throw error;
+            if (error.code === 'COPY_CANCELLED' || error.code === 'SOURCE_CHANGED') throw error;
             if (!['EIO', 'EBUSY', 'EPERM', 'EACCES'].includes(error.code) || attempt === attempts) break;
             await new Promise(resolve => setTimeout(resolve, 150 * attempt));
         }
@@ -172,7 +317,7 @@ async function copyDirectoryAtomic(options) {
     }
 
     const operationId = options.operationId || crypto.randomUUID();
-    const inventory = await inspectSourceTree(options.source, options.signal);
+    const inventory = await inspectSourceTreeInternal(options.source, options.signal);
     const availableBytes = options.availableBytes ?? await availableBytesFor(path.dirname(destination));
     const requiredBytes = inventory.totalBytes + Math.min(256 * 1024 * 1024, Math.ceil(inventory.totalBytes * 0.05));
     if (availableBytes !== null && availableBytes < requiredBytes) {
@@ -213,11 +358,14 @@ async function copyDirectoryAtomic(options) {
                 completedBytes,
                 totalBytes: inventory.totalBytes,
                 currentItem: entry.relative,
+                expectedSize: entry.size,
+                snapshot: entry.snapshot,
                 onProgress: options.onProgress
             });
             completedBytes += entry.size;
         }
         checkCancelled(options.signal);
+        await verifySourceTree(inventory);
         options.onProgress?.({
             operationId,
             phase: 'commit',
@@ -233,7 +381,7 @@ async function copyDirectoryAtomic(options) {
             throw new StagedCopyError('DESTINATION_EXISTS', `The destination already exists: ${destination}`, { destination });
         }
         await fs.promises.rename(staging, destination);
-        return { operationId, destination, ...inventory, availableBytes, requiredBytes };
+        return { operationId, destination, ...publicInventory(inventory), availableBytes, requiredBytes };
     } catch (error) {
         try {
             const currentParent = await fs.promises.lstat(destinationParent);

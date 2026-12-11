@@ -65,6 +65,55 @@ it('rejects linked source entries', async () => {
     await expect(inspectSourceTree(source)).rejects.toMatchObject({ code: 'SOURCE_LINK_BLOCKED' });
 });
 
+it('rejects source names outside the native single-component contract', async () => {
+    const root = temporaryRoot();
+    const source = path.join(root, 'source');
+    fs.mkdirSync(source);
+    fs.writeFileSync(path.join(source, '%2e%2e'), 'data');
+    await expect(inspectSourceTree(source)).rejects.toMatchObject({ code: 'SOURCE_ENTRY_UNSUPPORTED' });
+
+    if (process.platform !== 'win32') {
+        fs.rmSync(path.join(source, '%2e%2e'));
+        fs.writeFileSync(path.join(source, 'bad\\name'), 'data');
+        await expect(inspectSourceTree(source)).rejects.toMatchObject({ code: 'SOURCE_ENTRY_UNSUPPORTED' });
+    }
+});
+
+it('fallback rejects source mutation before publishing the destination', async () => {
+    const root = temporaryRoot();
+    const source = path.join(root, 'source');
+    const destination = path.join(root, 'destination');
+    fs.mkdirSync(source);
+    const target = path.join(source, 'data.win');
+    fs.writeFileSync(target, 'data');
+    let mutated = false;
+
+    await expect(copyDirectoryAtomic({
+        source,
+        destination,
+        sidecarPath: undefined,
+        onProgress: event => {
+            if (!mutated && event.phase === 'copy') {
+                fs.appendFileSync(target, '-mutated');
+                mutated = true;
+            }
+        }
+    })).rejects.toMatchObject({ code: 'SOURCE_CHANGED' });
+    expect(mutated).toBe(true);
+    expect(fs.existsSync(destination)).toBe(false);
+    expect(fs.readdirSync(root).some(name => name.includes('.importing-'))).toBe(false);
+});
+
+it('does not expose internal source snapshots in the fallback inventory API', async () => {
+    const root = temporaryRoot();
+    const source = path.join(root, 'source');
+    fs.mkdirSync(source);
+    fs.writeFileSync(path.join(source, 'data.win'), 'data');
+    const inventory = await inspectSourceTree(source);
+    expect(inventory.rootSnapshot).toBeUndefined();
+    expect(inventory.entries[0].snapshot).toBeUndefined();
+});
+
 it('fails before copying when destination capacity is insufficient', async () => {
     const root = temporaryRoot();
     const source = path.join(root, 'source');
