@@ -525,6 +525,90 @@ fn main() {{
     assert_ne!(lines[4], game.join("data.win").to_string_lossy());
 }
 
+#[cfg(unix)]
+#[test]
+fn legacy_xdelta_uses_reference_base_for_renamed_platform_targets() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let root = tempfile::tempdir().unwrap();
+    let game = root.path().join("game");
+    let target = game.join("DELTARUNE.app/Contents/Resources/chapter1_mac/game.ios");
+    let mods = root.path().join("mods");
+    let packet = mods.join("one");
+    let tools = root.path().join("tools");
+    let tool_dir = tools.join("g3mtool/linux-x64");
+    let reference = root.path().join("reference");
+    let reference_file = reference.join("chapter1_windows/data.win");
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    fs::create_dir_all(&packet).unwrap();
+    fs::create_dir_all(&tool_dir).unwrap();
+    fs::create_dir_all(reference_file.parent().unwrap()).unwrap();
+    fs::write(&target, b"mac-native").unwrap();
+    fs::write(&reference_file, b"windows-reference").unwrap();
+    fs::write(packet.join("patch.xdelta"), b"patch").unwrap();
+    fs::write(packet.join("__deltaID.json"), r#"{"uniqueId":"id"}"#).unwrap();
+    fs::write(
+        packet.join("meta.toml"),
+        "[metadata]
+name='Test'
+",
+    )
+    .unwrap();
+    fs::write(
+        packet.join("modding.xml"),
+        r#"<root><patch type="xdelta" patch="patch.xdelta" to="chapter1_windows/data.win"/></root>"#,
+    )
+    .unwrap();
+    let tool = tool_dir.join("G3MTool");
+    let fake_source = root.path().join("copy-base-g3m.rs");
+    fs::write(
+        &fake_source,
+        r#"use std::{env, fs};
+fn main() {
+    let args = env::args().skip(1).collect::<Vec<_>>();
+    fs::copy(&args[2], args.last().unwrap()).unwrap();
+}
+"#,
+    )
+    .unwrap();
+    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let compilation = std::process::Command::new(rustc)
+        .arg(&fake_source)
+        .arg("-o")
+        .arg(&tool)
+        .output()
+        .unwrap();
+    assert!(
+        compilation.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compilation.stderr)
+    );
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let runtime = Runtime {
+        game_root: game.clone(),
+        mod_root: mods,
+        tools_root: tools,
+        hash_cache_path: root.path().join("hash.json"),
+        reference_root: Some(reference),
+        platform: PatchPlatform::Darwin,
+        platform_name: "linux".into(),
+        arch: "x64".into(),
+        definition: PlatformDefinition {
+            data_files: vec!["game.ios".into()],
+            patch_layout: "deltarune-mac-resources".into(),
+            content_root: Some("DELTARUNE.app/Contents/Resources".into()),
+        },
+    };
+    assert!(
+        runtime
+            .patch(&["id".into()], "patch-reference", |_| {}, || false)
+            .unwrap()
+            .patched
+    );
+    assert_eq!(fs::read(&target).unwrap(), b"windows-reference");
+}
+
 #[test]
 fn tauri_compatibility_path_publishes_only_verified_staged_output() {
     let root = tempfile::tempdir().unwrap();

@@ -79,15 +79,15 @@ fn g3m_data_extension(target: &Path) -> &'static str {
 
 fn run_g3m_private_group(
     tool: &ToolPath,
-    backup_path: &Path,
+    base_root: &Path,
+    base_relative: &Path,
     patches: &[&Patch],
-    target: &Path,
     cancelled: &impl Fn() -> bool,
 ) -> Result<PrivateG3mOutput, Error> {
     let scratch = tempfile::Builder::new().prefix("deltamod-g3m-").tempdir()?;
-    let data_extension = g3m_data_extension(target);
+    let data_extension = g3m_data_extension(base_relative);
     let base_copy = scratch.path().join(format!("base.{data_extension}"));
-    copy_absolute_exclusive_verified(backup_path, &base_copy, None)?;
+    copy_exclusive_verified(base_root, base_relative, &base_copy, None)?;
 
     let mut patch_copies = Vec::with_capacity(patches.len());
     for (index, patch) in patches.iter().enumerate() {
@@ -394,15 +394,24 @@ impl Runtime {
             for patch in &patches {
                 verify_approved_source(patch)?;
             }
+            let base = staging::base_file(self, &patch.candidate)
+                .map_err(|error| Error::Staging(error.to_string()))?;
             backup_target(plan, patch, journal_path, journal)?;
-            let backup_path = plan
+            let backup_root = plan
                 .game_root
                 .join(".deltamod-community-patch-backups")
-                .join(&journal.transaction_id)
-                .join(checked_relative(&target).map_err(|_| Error::InvalidTarget)?);
+                .join(&journal.transaction_id);
+            let mapped_relative = checked_relative(&patch.candidate.mapped_target)
+                .map_err(|_| Error::InvalidTarget)?;
+            let (base_root, base_relative) =
+                if matches!(&base.source, staging::BaseSource::Reference) {
+                    (base.root, base.relative)
+                } else {
+                    (backup_root, mapped_relative)
+                };
             let tool = g3m.ok_or_else(|| Error::Tool("G3MTool is missing".into()))?;
             let produced =
-                run_g3m_private_group(tool, &backup_path, &patches, &patch.target, cancelled)?;
+                run_g3m_private_group(tool, &base_root, &base_relative, &patches, cancelled)?;
             copy_absolute_exclusive_verified(
                 &produced.path,
                 &patch.target,
