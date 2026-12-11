@@ -87,6 +87,12 @@ function assertPatchFile(filePath, description) {
     }
 }
 
+function verifyPatchSourceHash(patch) {
+    if (sha256File(patch.source) !== patch.sourceHash) {
+        throw new Error(`Patch source "${patch.patch}" changed after it was approved.`);
+    }
+}
+
 
 function assertNoLinkedPathComponents(root, candidate, description) {
     const normalized = validateRelativePath(candidate);
@@ -391,6 +397,7 @@ function buildPatchPlan(gamePath, modFolder, selectedIds, options = {}) {
                 throw new Error('Patch plan exceeds the supported artifact size limits.');
             }
             remainingPatchBytes -= sourceSize;
+            const sourceHash = sha256File(source);
             if (fs.existsSync(target)) assertPatchFile(target, `Patch target "${patch.to}"`);
 
             if (patch.type === 'csx') {
@@ -412,7 +419,7 @@ function buildPatchPlan(gamePath, modFolder, selectedIds, options = {}) {
                 scripts.get(targetKey).patches.push({
                     ...patch,
                     source,
-                    sourceHash: sha256File(source),
+                    sourceHash,
                     modRoot: mod.root,
                     modTreeHash: treeSha256(mod.root),
                     relativeSource: path.relative(mod.root, source),
@@ -429,7 +436,7 @@ function buildPatchPlan(gamePath, modFolder, selectedIds, options = {}) {
                     throw new Error(`Patch conflict: "${patch.to}" has both direct and non-direct patches.`);
                 }
                 targetOwners.set(targetKey, mod.name);
-                direct.push({ ...patch, source, target, mappedTarget, modId: mod.uuid });
+                direct.push({ ...patch, source, sourceHash, target, mappedTarget, modId: mod.uuid });
                 continue;
             }
 
@@ -442,7 +449,7 @@ function buildPatchPlan(gamePath, modFolder, selectedIds, options = {}) {
             if (!merged.has(targetKey)) {
                 merged.set(targetKey, { target, relativeTarget: mappedTarget, patches: [] });
             }
-            merged.get(targetKey).patches.push({ ...patch, source, modId: mod.uuid });
+            merged.get(targetKey).patches.push({ ...patch, source, sourceHash, modId: mod.uuid });
         }
     }
 
@@ -499,11 +506,15 @@ async function approvePatchPlan(plan, options = {}) {
 function recheckPlanFiles(plan) {
     for (const patch of plan.direct) {
         assertPatchFile(patch.source, `Patch source "${patch.patch}"`);
+        verifyPatchSourceHash(patch);
         if (fs.existsSync(patch.target)) assertPatchFile(patch.target, `Patch target "${patch.to}"`);
     }
     for (const group of [...plan.merged, ...plan.scripts]) {
         assertPatchFile(group.target, `Patch target "${group.relativeTarget}"`);
-        for (const patch of group.patches) assertPatchFile(patch.source, `Patch source "${patch.patch}"`);
+        for (const patch of group.patches) {
+            assertPatchFile(patch.source, `Patch source "${patch.patch}"`);
+            verifyPatchSourceHash(patch);
+        }
     }
 }
 
@@ -1032,6 +1043,7 @@ async function startGamePatch(gamePath, modFolder, mods, logCallback, progressCa
         for (const patch of plan.direct) {
             checkPatchCancelled(options.signal);
             assertPatchFile(patch.source, `Patch source "${patch.patch}"`);
+            verifyPatchSourceHash(patch);
             if (fs.existsSync(patch.target)) assertPatchFile(patch.target, `Patch target "${patch.to}"`);
             log(`Applying ${patch.type} patch from "${patch.modName}" to ${patch.to}.`);
             await backupTarget(patch.target, journal, gamePath, options);
@@ -1044,7 +1056,10 @@ async function startGamePatch(gamePath, modFolder, mods, logCallback, progressCa
         for (const group of plan.merged) {
             checkPatchCancelled(options.signal);
             assertPatchFile(group.target, `Patch target "${group.relativeTarget}"`);
-            for (const patch of group.patches) assertPatchFile(patch.source, `Patch source "${patch.patch}"`);
+            for (const patch of group.patches) {
+                assertPatchFile(patch.source, `Patch source "${patch.patch}"`);
+                verifyPatchSourceHash(patch);
+            }
             log(`Applying ${group.patches.length} merge patch(es) to ${group.relativeTarget}.`);
             await backupTarget(group.target, journal, gamePath, options);
             checkPatchCancelled(options.signal);

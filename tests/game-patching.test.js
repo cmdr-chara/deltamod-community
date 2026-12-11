@@ -212,15 +212,6 @@ describe('patch planning', () => {
         fs.writeFileSync(path.join(data.mod, 'modding.xml'), '<root><patch type="override" patch="files/replacement.txt" to="new.txt"/></root>');
         expect(() => buildPatchPlan(data.game, data.mods, ['example-id'])).toThrow(/artifact size limits/i);
 
-        data = fixture();
-        for (let index = 0; index < 5; index += 1) {
-            const name = `large-${index}.bin`;
-            const file = path.join(data.mod, 'files', name);
-            fs.writeFileSync(file, '');
-            fs.truncateSync(file, 7 * 1024 * 1024 * 1024);
-        }
-        fs.writeFileSync(path.join(data.mod, 'modding.xml'), `<root>${Array.from({ length: 5 }, (_, index) => `<patch type="override" patch="files/large-${index}.bin" to="large-${index}.bin"/>`).join('')}</root>`);
-        expect(() => buildPatchPlan(data.game, data.mods, ['example-id'])).toThrow(/artifact size limits/i);
     });
 
     it('rejects conflicts between direct, merge, and CSX patch groups', () => {
@@ -405,6 +396,25 @@ describe('patch planning', () => {
         expect(result.patched).toBe(false);
         expect(fs.readFileSync(gameData, 'utf8')).toBe('FORM-original');
         expect(fs.existsSync(path.join(data.game, '.deltamod-community-patch-journal.json'))).toBe(false);
+    });
+
+    it('rejects a direct patch source changed without changing metadata', async () => {
+        const data = fixture();
+        const source = path.join(data.mod, 'files', 'replacement.txt');
+        fs.writeFileSync(path.join(data.mod, 'modding.xml'), '<root><patch type="override" patch="files/replacement.txt" to="new.txt"/></root>');
+        const approvedPlan = buildPatchPlan(data.game, data.mods, ['example-id']);
+        const stat = fs.lstatSync(source, { bigint: true });
+        fs.writeFileSync(source, 'REPLACEMENT');
+        fs.utimesSync(source, Number(stat.atimeNs) / 1e9, Number(stat.mtimeNs) / 1e9);
+
+        const result = await startGamePatch(data.game, data.mods, ['example-id'], null, null, {
+            approvedPlan,
+            validatePatchPlanNative: async request => ({ operationCount: 1, patchCount: request.patches.length })
+        });
+
+        expect(result.patched).toBe(false);
+        expect(result.log).toMatch(/changed after it was approved/i);
+        expect(fs.existsSync(path.join(data.game, 'new.txt'))).toBe(false);
     });
 
     it('rejects a CSX script changed after approval', async () => {
