@@ -103,6 +103,18 @@ function patchOutputSize(filePath, description) {
 }
 
 
+function assertPatchRoot(directory, description) {
+    let stat;
+    try {
+        stat = fs.lstatSync(directory);
+    } catch {
+        throw new Error(`${description} is unavailable.`);
+    }
+    if (!stat.isDirectory() || stat.isSymbolicLink()) {
+        throw new Error(`${description} is unavailable.`);
+    }
+}
+
 function assertNoLinkedPathComponents(root, candidate, description) {
     const normalized = validateRelativePath(candidate);
     let current = path.resolve(root);
@@ -360,6 +372,8 @@ function verifyPatchPlanSnapshot(expected) {
 function buildPatchPlan(gamePath, modFolder, selectedIds, options = {}) {
     const gameRoot = path.resolve(gamePath);
     const modRoot = path.resolve(modFolder);
+    assertPatchRoot(gameRoot, 'The current game directory');
+    assertPatchRoot(modRoot, 'The community mod store');
     const mods = loadSelectedMods(modRoot, selectedIds);
     const mapTarget = typeof options.mapPatchTarget === 'function'
         ? options.mapPatchTarget

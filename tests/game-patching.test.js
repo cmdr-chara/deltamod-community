@@ -60,6 +60,23 @@ describe('patch planning', () => {
         expect(plan.direct[0].target).toBe(path.join(data.game, 'data', 'target.txt'));
     });
 
+    it('rejects linked game and mod roots instead of resolving through them', () => {
+        const data = fixture();
+        const realGame = `${data.game}-real`;
+        fs.renameSync(data.game, realGame);
+        fs.symlinkSync(realGame, data.game, 'dir');
+        expect(() => buildPatchPlan(data.game, data.mods, ['example-id']))
+            .toThrow(/game directory is unavailable/i);
+
+        fs.rmSync(data.game);
+        fs.renameSync(realGame, data.game);
+        const realMods = `${data.mods}-real`;
+        fs.renameSync(data.mods, realMods);
+        fs.symlinkSync(realMods, data.mods, 'dir');
+        expect(() => buildPatchPlan(data.game, data.mods, ['example-id']))
+            .toThrow(/mod store is unavailable/i);
+    });
+
     it('rejects linked patch source and target components in fallback planning', () => {
         if (process.platform === 'win32') return;
         const data = fixture();
