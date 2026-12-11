@@ -125,15 +125,100 @@ function validateGameId(value) {
     return gameId;
 }
 
-async function hashFile(filePath) {
-    const hash = crypto.createHash('sha256');
-    await new Promise((resolve, reject) => {
-        const input = fs.createReadStream(filePath);
-        input.on('data', chunk => hash.update(chunk));
-        input.once('error', reject);
-        input.once('end', resolve);
-    });
-    return hash.digest('hex');
+function validateWorkspaceCopySourceStats(stats, source) {
+    if (!stats.isFile() || stats.isSymbolicLink()) {
+        throw integrationError(
+            'UMT_DATA_FILE_INVALID',
+            'GameMaker data file must remain a regular, non-linked file.'
+        );
+    }
+    if (stats.nlink !== 1n) {
+        throw integrationError(
+            'UMT_DATA_FILE_INVALID',
+            'GameMaker data file must not be a hardlink.'
+        );
+    }
+}
+
+function workspaceCopyStatsChanged(before, after) {
+    return before.dev !== after.dev
+        || before.ino !== after.ino
+        || before.nlink !== after.nlink
+        || before.size !== after.size
+        || before.mtimeMs !== after.mtimeMs;
+}
+
+async function copyWorkspaceFileVerified(source, destination) {
+    const pathBefore = await fs.promises.lstat(source, { bigint: true });
+    validateWorkspaceCopySourceStats(pathBefore, source);
+    const input = await fs.promises.open(source, 'r');
+    let output;
+    let created = false;
+    try {
+        const openedBefore = await input.stat({ bigint: true });
+        validateWorkspaceCopySourceStats(openedBefore, source);
+        if (workspaceCopyStatsChanged(pathBefore, openedBefore)) {
+            throw integrationError(
+                'UMT_WORKSPACE_COPY_INVALID',
+                'The GameMaker data file changed before it could be copied.'
+            );
+        }
+        const sourceMode = typeof openedBefore.mode === 'bigint'
+            ? Number(openedBefore.mode & 0o777n)
+            : openedBefore.mode & 0o777;
+        output = await fs.promises.open(destination, 'wx', sourceMode);
+        created = true;
+        const hash = crypto.createHash('sha256');
+        const buffer = Buffer.allocUnsafe(1024 * 1024);
+        let position = 0;
+        for (;;) {
+            const { bytesRead } = await input.read(buffer, 0, buffer.length, position);
+            if (bytesRead === 0) break;
+            hash.update(buffer.subarray(0, bytesRead));
+            let written = 0;
+            while (written < bytesRead) {
+                const { bytesWritten } = await output.write(
+                    buffer,
+                    written,
+                    bytesRead - written,
+                    position + written
+                );
+                if (bytesWritten === 0) {
+                    throw integrationError(
+                        'UMT_WORKSPACE_COPY_INVALID',
+                        'The workspace copy could not be completely written.'
+                    );
+                }
+                written += bytesWritten;
+            }
+            position += bytesRead;
+        }
+        await output.sync();
+        const openedAfter = await input.stat({ bigint: true });
+        const pathAfter = await fs.promises.lstat(source, { bigint: true });
+        validateWorkspaceCopySourceStats(openedAfter, source);
+        validateWorkspaceCopySourceStats(pathAfter, source);
+        if (workspaceCopyStatsChanged(openedBefore, openedAfter)
+            || workspaceCopyStatsChanged(openedAfter, pathAfter)) {
+            throw integrationError(
+                'UMT_WORKSPACE_COPY_INVALID',
+                'The GameMaker data file changed while it was being copied.'
+            );
+        }
+        return { bytes: position, sha256: hash.digest('hex') };
+    } catch (error) {
+        if (created) {
+            if (output) {
+                await output.close().catch(() => {});
+                output = null;
+            }
+            await fs.promises.rm(destination, { force: true }).catch(() => {});
+        }
+        throw error;
+    } finally {
+        if (output) await output.close().catch(() => {});
+        await input.close().catch(() => {});
+    }
 }
 
 async function createWorkspace({
@@ -152,7 +237,6 @@ async function createWorkspace({
     });
     const cli = validateCliExecutablePath(cliExecutable);
     const validatedGameId = validateGameId(gameId);
-    const sourceStats = fs.statSync(source);
     const workspaceId = `installation-${safeManifestSegment(installationIndex, 'unknown')}-${Date.now()}-${crypto.randomUUID()}`;
     const staging = path.join(root, `${workspaceId}.staging`);
     const workspace = path.join(root, workspaceId);
@@ -164,23 +248,9 @@ async function createWorkspace({
     try {
         await fs.promises.mkdir(editorDirectory, { recursive: true });
         await fs.promises.mkdir(exportsDirectory, { recursive: true });
-        await fs.promises.copyFile(source, dataFile, fs.constants.COPYFILE_EXCL);
-
-        const copiedStats = await fs.promises.lstat(dataFile);
-        if (!copiedStats.isFile() || copiedStats.isSymbolicLink() || copiedStats.nlink !== 1) {
-            throw integrationError('UMT_WORKSPACE_COPY_INVALID', 'The workspace copy is not a regular file.');
-        }
-        if (copiedStats.size !== sourceStats.size) {
-            throw integrationError('UMT_WORKSPACE_COPY_INVALID', 'The workspace copy size does not match the source.');
-        }
-
-        const [sourceSha256, copySha256] = await Promise.all([
-            hashFile(source),
-            hashFile(dataFile)
-        ]);
-        if (sourceSha256 !== copySha256) {
-            throw integrationError('UMT_WORKSPACE_COPY_INVALID', 'The workspace copy hash does not match the source.');
-        }
+        const copied = await copyWorkspaceFileVerified(source, dataFile);
+        const sourceStats = { size: copied.bytes };
+        const sourceSha256 = copied.sha256;
 
         const safeIndex = safeManifestSegment(installationIndex, 'unknown');
         const manifest = {

@@ -68,6 +68,42 @@ describe('UndertaleModTool integration', () => {
         expect(invocation.options.shell).toBe(false);
     });
 
+    it('rejects a data file that changes before the workspace copy opens', async () => {
+        const sourceDirectory = path.join(root, 'game');
+        const workspaceRoot = path.join(root, 'workspaces');
+        const sourceDataFile = path.join(sourceDirectory, 'data.win');
+        const cliExecutable = path.join(root, 'deltamod-community-cli.exe');
+        fs.mkdirSync(sourceDirectory);
+        fs.writeFileSync(sourceDataFile, 'FORM-community-test');
+        fs.writeFileSync(cliExecutable, 'test executable');
+
+        const originalOpen = fs.promises.open;
+        let triggered = false;
+        fs.promises.open = async (target, ...args) => {
+            if (!triggered && path.resolve(String(target)) === fs.realpathSync.native(sourceDataFile)) {
+                triggered = true;
+                fs.writeFileSync(sourceDataFile, 'FORM-mutated-after-validation');
+            }
+            return originalOpen.call(fs.promises, target, ...args);
+        };
+
+        try {
+            await expect(createWorkspace({
+                workspaceRoot,
+                sourceDataFile,
+                cliExecutable: validateCliExecutablePath(cliExecutable),
+                installationIndex: '4',
+                installationName: 'Test install',
+                gameId: 'toby.deltarune',
+                author: 'Tester'
+            })).rejects.toMatchObject({ code: 'UMT_WORKSPACE_COPY_INVALID' });
+        } finally {
+            fs.promises.open = originalOpen;
+        }
+        expect(triggered).toBe(true);
+        expect(fs.readdirSync(workspaceRoot)).toEqual([]);
+    });
+
     it('creates a verified isolated workspace without changing the source data', async () => {
         const sourceDirectory = path.join(root, 'game');
         const workspaceRoot = path.join(root, 'workspaces');
