@@ -208,6 +208,105 @@ async function inspectProfile(sourceRoot, options = {}) {
     };
 }
 
+function validateCopySourceStats(stats, source) {
+    if (!stats.isFile() || stats.isSymbolicLink()) {
+        throw new ProfileMigrationError(
+            'UNSAFE_PROFILE_ENTRY',
+            `The source profile entry is not a regular file: ${source}`,
+            { source }
+        );
+    }
+    if (stats.nlink !== 1n) {
+        throw new ProfileMigrationError(
+            'UNSAFE_PROFILE_ENTRY',
+            `The source profile entry is a hardlink: ${source}`,
+            { source }
+        );
+    }
+}
+
+function copySourceStatsChanged(before, after) {
+    return before.dev !== after.dev
+        || before.ino !== after.ino
+        || before.nlink !== after.nlink
+        || before.size !== after.size
+        || before.mtimeMs !== after.mtimeMs;
+}
+
+async function copyFileExclusiveVerified(source, destination, signal) {
+    const pathBefore = await fs.promises.lstat(source, { bigint: true });
+    validateCopySourceStats(pathBefore, source);
+    const input = await fs.promises.open(source, 'r');
+    let output;
+    let created = false;
+    try {
+        const openedBefore = await input.stat({ bigint: true });
+        validateCopySourceStats(openedBefore, source);
+        if (copySourceStatsChanged(pathBefore, openedBefore)) {
+            throw new ProfileMigrationError(
+                'UNSAFE_PROFILE_ENTRY',
+                `The source profile entry changed before it could be copied: ${source}`,
+                { source }
+            );
+        }
+        const sourceMode = typeof openedBefore.mode === 'bigint'
+            ? Number(openedBefore.mode & 0o777n)
+            : openedBefore.mode & 0o777;
+        output = await fs.promises.open(destination, 'wx', sourceMode);
+        created = true;
+        const buffer = Buffer.allocUnsafe(1024 * 1024);
+        let position = 0;
+        for (;;) {
+            checkCancelled(signal);
+            const { bytesRead } = await input.read(buffer, 0, buffer.length, position);
+            if (bytesRead === 0) break;
+            let written = 0;
+            while (written < bytesRead) {
+                const { bytesWritten } = await output.write(
+                    buffer,
+                    written,
+                    bytesRead - written,
+                    position + written
+                );
+                if (bytesWritten === 0) {
+                    throw new ProfileMigrationError(
+                        'COPY_FAILED',
+                        `Could not finish writing ${destination}`,
+                        { source, destination }
+                    );
+                }
+                written += bytesWritten;
+            }
+            position += bytesRead;
+        }
+        await output.sync();
+        const openedAfter = await input.stat({ bigint: true });
+        const pathAfter = await fs.promises.lstat(source, { bigint: true });
+        validateCopySourceStats(openedAfter, source);
+        validateCopySourceStats(pathAfter, source);
+        if (copySourceStatsChanged(openedBefore, openedAfter)
+            || copySourceStatsChanged(openedAfter, pathAfter)) {
+            throw new ProfileMigrationError(
+                'UNSAFE_PROFILE_ENTRY',
+                `The source profile entry changed while it was being copied: ${source}`,
+                { source }
+            );
+        }
+    } catch (error) {
+        if (created) {
+            if (output) {
+                await output.close().catch(() => {});
+                output = null;
+            }
+            await fs.promises.rm(destination, { force: true }).catch(() => {});
+        }
+        throw error;
+    } finally {
+        if (output) await output.close().catch(() => {});
+        await input.close().catch(() => {});
+    }
+}
+
 async function copyFileWithRetries(source, destination, options) {
     const attempts = Math.max(1, options.retries ?? 3);
     let lastError;
@@ -216,7 +315,7 @@ async function copyFileWithRetries(source, destination, options) {
         checkCancelled(options.signal);
         try {
             await fs.promises.mkdir(path.dirname(destination), { recursive: true });
-            await fs.promises.copyFile(source, destination, fs.constants.COPYFILE_EXCL);
+            await copyFileExclusiveVerified(source, destination, options.signal);
             return;
         } catch (error) {
             lastError = error;

@@ -112,6 +112,9 @@ describe('profile inspection and import', () => {
         const appData = makeDirectory('deltamod-import');
         const source = createOfficialProfile(appData);
         const destination = path.join(appData, 'Deltamod Community');
+        const executableSource = path.join(source, 'pkg.db', 'tool.bin');
+        fs.writeFileSync(executableSource, 'tool payload');
+        if (process.platform !== 'win32') fs.chmodSync(executableSource, 0o750);
         const sourceStore = fs.readFileSync(path.join(source, 'deltamod_system-0', 'store.json'), 'utf8');
 
         const summary = await inspectProfile(source, { destinationRoot: destination });
@@ -132,6 +135,11 @@ describe('profile inspection and import', () => {
         });
         expect(fs.existsSync(path.join(destination, 'deltamod_system-0', 'deltaruneInstall', 'data.win'))).toBe(true);
         expect(fs.existsSync(path.join(destination, 'pkg.db', 'Mod_example', 'meta.toml'))).toBe(true);
+        const copiedTool = path.join(destination, 'pkg.db', 'tool.bin');
+        expect(fs.readFileSync(copiedTool, 'utf8')).toBe('tool payload');
+        if (process.platform !== 'win32') {
+            expect(fs.statSync(copiedTool).mode & 0o777).toBe(0o750);
+        }
         expect(fs.existsSync(path.join(destination, 'Partitions'))).toBe(false);
         expect(fs.readFileSync(path.join(source, 'deltamod_system-0', 'store.json'), 'utf8')).toBe(sourceStore);
 
