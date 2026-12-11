@@ -533,6 +533,30 @@ describe('patch planning', () => {
         expect(terminateProcessTree).toHaveBeenCalledWith(child);
     });
 
+    it('does not copy through a target link created after backup', async () => {
+        const data = fixture();
+        fs.writeFileSync(path.join(data.mod, 'modding.xml'), '<root><patch type="override" patch="files/replacement.txt" to="data/target.txt"/></root>');
+        const target = path.join(data.game, 'data', 'target.txt');
+        const outside = path.join(data.root, 'outside.txt');
+        fs.writeFileSync(outside, 'outside');
+        const originalOpen = fs.openSync;
+        fs.openSync = function openSyncWithRace(filePath, flags, mode) {
+            if (filePath === target && flags === 'wx' && !fs.existsSync(target)) {
+                fs.symlinkSync(outside, target);
+            }
+            return originalOpen.call(fs, filePath, flags, mode);
+        };
+        try {
+            const result = await startGamePatch(data.game, data.mods, ['example-id'], null, null, {});
+            expect(result.patched).toBe(false);
+            expect(result.log).toMatch(/EEXIST|already exists/i);
+        } finally {
+            fs.openSync = originalOpen;
+        }
+        expect(fs.readFileSync(outside, 'utf8')).toBe('outside');
+        expect(fs.readFileSync(target, 'utf8')).toBe('original');
+    });
+
     it('rejects oversized UndertaleModCli output and restores the target', async () => {
         const data = fixture();
         const gameData = path.join(data.game, 'data.win');

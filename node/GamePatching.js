@@ -755,6 +755,85 @@ function backupTargetFallback(target, journal, gamePath) {
     writeJournal(gamePath, journal);
 }
 
+function copyPatchFileExclusive(source, target, description, expectedHash = null) {
+    assertPatchFile(source, description);
+    const before = fs.lstatSync(source, { bigint: true });
+    if (before.size > MAX_STAGED_ARTIFACT_BYTES) {
+        throw new Error(`${description} exceeds the supported artifact size limit.`);
+    }
+
+    let input = null;
+    let output = null;
+    let created = false;
+    try {
+        input = fs.openSync(source, 'r');
+        const openedBefore = fs.fstatSync(input, { bigint: true });
+        if (!openedBefore.isFile() || openedBefore.nlink !== 1n
+            || openedBefore.dev !== before.dev || openedBefore.ino !== before.ino
+            || openedBefore.size !== before.size || openedBefore.mtimeNs !== before.mtimeNs) {
+            throw new Error(`${description} changed before it could be copied.`);
+        }
+        output = fs.openSync(target, 'wx', Number(before.mode & 0o777n));
+        created = true;
+
+        const hasher = crypto.createHash('sha256');
+        const buffer = Buffer.allocUnsafe(1024 * 1024);
+        let copied = 0n;
+        for (;;) {
+            const bytesRead = fs.readSync(input, buffer, 0, buffer.length, null);
+            if (bytesRead === 0) break;
+            copied += BigInt(bytesRead);
+            if (copied > MAX_STAGED_ARTIFACT_BYTES) {
+                throw new Error(`${description} exceeds the supported artifact size limit.`);
+            }
+            let written = 0;
+            while (written < bytesRead) {
+                written += fs.writeSync(output, buffer, written, bytesRead - written, null);
+            }
+            hasher.update(buffer.subarray(0, bytesRead));
+        }
+        fs.fsyncSync(output);
+
+        const openedAfter = fs.fstatSync(input, { bigint: true });
+        const pathAfter = fs.lstatSync(source, { bigint: true });
+        if (openedAfter.dev !== openedBefore.dev || openedAfter.ino !== openedBefore.ino
+            || openedAfter.size !== openedBefore.size || openedAfter.mtimeNs !== openedBefore.mtimeNs
+            || pathAfter.dev !== openedBefore.dev || pathAfter.ino !== openedBefore.ino
+            || pathAfter.size !== openedBefore.size || pathAfter.mtimeNs !== openedBefore.mtimeNs
+            || pathAfter.nlink !== 1n) {
+            throw new Error(`${description} changed while it was being copied.`);
+        }
+        if (copied !== openedBefore.size) {
+            throw new Error(`${description} changed while it was being copied.`);
+        }
+        const digest = hasher.digest('hex');
+        if (expectedHash && digest !== expectedHash) {
+            throw new Error(`${description} changed after it was approved.`);
+        }
+        fs.closeSync(output);
+        output = null;
+        fs.closeSync(input);
+        input = null;
+
+        const published = fs.lstatSync(target, { bigint: true });
+        if (!published.isFile() || published.isSymbolicLink() || published.nlink !== 1n || published.size !== copied) {
+            throw new Error(`${description} could not be published safely.`);
+        }
+        return { size: copied, sha256: digest };
+    } catch (error) {
+        if (output !== null) {
+            try { fs.closeSync(output); } catch {}
+        }
+        if (input !== null) {
+            try { fs.closeSync(input); } catch {}
+        }
+        if (created || error?.code === 'EEXIST') {
+            try { fs.rmSync(target, { force: true }); } catch {}
+        }
+        throw error;
+    }
+}
+
 function patchCancelledError(tool = 'Patching') {
     const error = new Error(`${tool} was cancelled.`);
     error.code = 'PATCH_CANCELLED';
@@ -1083,7 +1162,7 @@ async function startGamePatch(gamePath, modFolder, mods, logCallback, progressCa
             log(`Applying ${patch.type} patch from "${patch.modName}" to ${patch.to}.`);
             await backupTarget(patch.target, journal, gamePath, options);
             checkPatchCancelled(options.signal);
-            fs.copyFileSync(patch.source, patch.target);
+            copyPatchFileExclusive(patch.source, patch.target, `Patch source "${patch.patch}"`, patch.sourceHash);
             verifyProducedOutput(patch.target, `Patch output "${patch.to}"`);
             completed += 1;
             progress();
@@ -1135,7 +1214,12 @@ async function startGamePatch(gamePath, modFolder, mods, logCallback, progressCa
             await backupTarget(staged.group.target, journal, gamePath, options);
             checkPatchCancelled(options.signal);
             verifyProducedOutput(staged.output, `Patch output "${staged.group.relativeTarget}"`);
-            fs.copyFileSync(staged.output, staged.group.target);
+            copyPatchFileExclusive(
+                staged.output,
+                staged.group.target,
+                'UndertaleModCli output',
+                sha256File(staged.output)
+            );
             completed += 1;
             progress();
         }

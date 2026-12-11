@@ -1,4 +1,60 @@
 use super::*;
+use deltamod_tools_runtime::copy_relative_regular_file_verified;
+
+fn remove_linked_publish_race(target: &Path) {
+    if fs::symlink_metadata(target)
+        .map(|metadata| metadata.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        let _ = fs::remove_file(target);
+    }
+}
+
+fn copy_exclusive_verified(
+    source_root: &Path,
+    relative_source: &Path,
+    target: &Path,
+    expected_sha256: Option<&str>,
+) -> Result<(), Error> {
+    let copied = match copy_relative_regular_file_verified(
+        source_root,
+        relative_source,
+        target,
+        MAX_STAGED_ARTIFACT_BYTES,
+    ) {
+        Ok(copied) => copied,
+        Err(error) => {
+            remove_linked_publish_race(target);
+            return Err(Error::Transaction(error.to_string()));
+        }
+    };
+    if expected_sha256.is_some_and(|expected| copied.sha256() != expected) {
+        return Err(Error::Transaction(
+            "published output failed verification".into(),
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let mode = fs::symlink_metadata(source_root.join(relative_source))?
+            .permissions()
+            .mode()
+            & 0o7777;
+        fs::set_permissions(target, fs::Permissions::from_mode(mode))?;
+    }
+    Ok(())
+}
+
+fn copy_absolute_exclusive_verified(
+    source: &Path,
+    target: &Path,
+    expected_sha256: Option<&str>,
+) -> Result<(), Error> {
+    let parent = source.parent().ok_or(Error::InvalidTarget)?;
+    let name = source.file_name().ok_or(Error::InvalidTarget)?;
+    copy_exclusive_verified(parent, Path::new(name), target, expected_sha256)
+}
 
 impl Runtime {
     /// Migration bridge for the Tauri shell: output construction and approval
@@ -118,14 +174,11 @@ impl Runtime {
             if source.sha256() != artifact.sha256() || source.size() != artifact.size() {
                 return Err(Error::Staging("staged artifact changed".into()));
             }
-            fs::copy(artifact.path(), &destination)?;
-            let published = inspect_regular_file(&destination, MAX_STAGED_ARTIFACT_BYTES)
-                .map_err(|error| Error::Transaction(error.to_string()))?;
-            if published.sha256() != artifact.sha256() || published.size() != artifact.size() {
-                return Err(Error::Transaction(
-                    "published output failed verification".into(),
-                ));
-            }
+            copy_absolute_exclusive_verified(
+                artifact.path(),
+                &destination,
+                Some(artifact.sha256()),
+            )?;
             emit(progress_event(
                 operation_id,
                 "patching",
@@ -162,7 +215,12 @@ impl Runtime {
             let tool = tool.ok_or_else(|| Error::Tool("UndertaleModCli is missing".into()))?;
             let input = staging.join(format!("input-{index}"));
             let output = staging.join(format!("output-{index}"));
-            fs::copy(&patches[0].target, &input)?;
+            copy_exclusive_verified(
+                &plan.game_root,
+                Path::new(&checked_relative(&target).map_err(|_| Error::InvalidTarget)?),
+                &input,
+                None,
+            )?;
             let mut snapshots = HashMap::<PathBuf, TempDir>::new();
             let mut staged = Vec::new();
             for patch in &patches {
@@ -239,7 +297,14 @@ impl Runtime {
             check_cancel(cancelled)?;
             verify_approved_source(patch)?;
             backup_target(plan, patch, journal_path, journal)?;
-            fs::copy(&patch.source, &patch.target)?;
+            copy_exclusive_verified(
+                &patch.candidate.mod_root,
+                Path::new(
+                    &checked_relative(&patch.candidate.patch).map_err(|_| Error::InvalidTarget)?,
+                ),
+                &patch.target,
+                Some(&patch.source_sha256),
+            )?;
             completed += 1;
             emit(progress_event(
                 operation_id,
@@ -304,7 +369,7 @@ impl Runtime {
                 .get(&target)
                 .ok_or_else(|| Error::Tool("UndertaleModCli output is missing".into()))?;
             regular_file(output)?;
-            fs::copy(output, &patch.target)?;
+            copy_absolute_exclusive_verified(output, &patch.target, None)?;
             completed += 1;
             emit(progress_event(
                 operation_id,
