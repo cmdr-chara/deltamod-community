@@ -565,19 +565,78 @@ fn restore_existing(root: &Path) -> Result<(), Error> {
     };
     restore(root, &path, &mut journal).map_err(|error| Error::Transaction(error.to_string()))
 }
+fn json_object_exists(path: &Path) -> Result<bool, io::Error> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(unix)]
+fn sync_json_parent(path: &Path) -> Result<(), io::Error> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing parent"))?;
+    File::open(parent)?.sync_all()
+}
+
+#[cfg(not(unix))]
+fn sync_json_parent(_path: &Path) -> Result<(), io::Error> {
+    Ok(())
+}
+
 fn atomic_json(path: &Path, value: &impl Serialize) -> Result<(), io::Error> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing parent"))?;
+    fs::create_dir_all(parent)?;
+    let backup = path.with_extension("json.bak");
+
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    serde_json::to_writer(&mut temp, value)?;
+    temp.as_file_mut().flush()?;
+    temp.as_file_mut().sync_all()?;
+    let (file, temp_path) = temp.keep().map_err(|error| error.error)?;
+    drop(file);
+
+    if !json_object_exists(path)? && json_object_exists(&backup)? {
+        fs::rename(&backup, path)?;
+        sync_json_parent(path)?;
     }
-    let temp = path.with_extension("json.tmp");
-    let mut file = File::create(&temp)?;
-    serde_json::to_writer(&mut file, value)?;
-    file.flush()?;
-    file.sync_all()?;
-    if path.exists() {
-        fs::remove_file(path)?;
+
+    if !json_object_exists(path)? {
+        if let Err(error) = fs::rename(&temp_path, path) {
+            let _ = fs::remove_file(&temp_path);
+            return Err(error);
+        }
+        if let Err(error) = sync_json_parent(path) {
+            let _ = fs::remove_file(path);
+            return Err(error);
+        }
+        return Ok(());
     }
-    fs::rename(temp, path)
+
+    if json_object_exists(&backup)? {
+        fs::remove_file(&backup)?;
+    }
+    fs::rename(path, &backup)?;
+    if let Err(error) = sync_json_parent(path) {
+        let _ = fs::rename(&backup, path);
+        let _ = fs::remove_file(&temp_path);
+        return Err(error);
+    }
+    if let Err(error) = fs::rename(&temp_path, path) {
+        let _ = fs::rename(&backup, path);
+        let _ = fs::remove_file(&temp_path);
+        return Err(error);
+    }
+
+    if sync_json_parent(path).is_ok() {
+        let _ = fs::remove_file(&backup);
+        let _ = sync_json_parent(path);
+    }
+    Ok(())
 }
 fn new_journal() -> Journal {
     Journal {

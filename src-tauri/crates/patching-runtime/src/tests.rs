@@ -1,5 +1,26 @@
 use super::*;
 
+#[cfg(unix)]
+#[test]
+fn atomic_json_replaces_linked_targets_without_writing_through_them() {
+    use std::os::unix::fs::symlink;
+
+    let root = tempfile::tempdir().unwrap();
+    let outside = root.path().join("outside.json");
+    let target = root.path().join("store.json");
+    fs::write(&outside, b"outside").unwrap();
+    symlink(&outside, &target).unwrap();
+
+    atomic_json(&target, &serde_json::json!({ "updated": true })).unwrap();
+
+    assert_eq!(fs::read(&outside).unwrap(), b"outside");
+    let metadata = fs::symlink_metadata(&target).unwrap();
+    assert!(metadata.is_file() && !metadata.file_type().is_symlink());
+    let value: Value = serde_json::from_slice(&fs::read(&target).unwrap()).unwrap();
+    assert_eq!(value["updated"], true);
+    assert!(!target.with_extension("json.bak").exists());
+}
+
 #[test]
 fn startup_recovery_is_a_noop_before_a_game_is_configured() {
     let root = tempfile::tempdir().unwrap();
