@@ -1211,9 +1211,13 @@ fn resolve_package_root(
         if !metadata.is_file() || is_link_or_reparse(&metadata) || metadata.len() > 1024 * 1024 {
             continue;
         }
-        let value: Value =
-            serde_json::from_slice(&fs::read(identity).map_err(|_| error::internal())?)
-                .map_err(|_| error::internal())?;
+        let bytes = deltamod_tools_runtime::read_relative_regular_file(
+            &package,
+            Path::new(identity_file),
+            1024 * 1024,
+        )
+        .map_err(|_| error::internal())?;
+        let value: Value = serde_json::from_slice(&bytes).map_err(|_| error::internal())?;
         let recorded = value
             .get("uniqueId")
             .or_else(|| value.get("uid"))
@@ -1489,6 +1493,24 @@ mod tests {
             AppState::initialize(root.join("data"), resources).unwrap(),
             root,
         )
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn package_identity_rejects_hardlinked_manifest_files() {
+        let (state, root) = state();
+        let package = state.data_root.root.join("mods/package");
+        fs::create_dir_all(&package).unwrap();
+        fs::write(package.join("manifest.json"), br#"{"uid":"uid"}"#).unwrap();
+        assert!(resolve_package_root(&state, "package", "uid")
+            .unwrap()
+            .is_some());
+
+        let shared = root.join("shared-manifest.json");
+        fs::rename(package.join("manifest.json"), &shared).unwrap();
+        fs::hard_link(&shared, package.join("manifest.json")).unwrap();
+        assert!(resolve_package_root(&state, "package", "uid").is_err());
+        let _ = fs::remove_dir_all(root);
     }
 
     fn replacement_archive(root: &Path) -> PathBuf {
