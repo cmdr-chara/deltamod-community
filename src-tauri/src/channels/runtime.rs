@@ -694,7 +694,18 @@ pub fn dispatch(state: &AppState, channel: &str, data: &[Value]) -> Result<Optio
                 .ok();
             let verified = path
                 .as_deref()
-                .and_then(|candidate| verify_tool(candidate, ToolKind::UndertaleModCli, None).ok())
+                .and_then(|candidate| {
+                    verify_tool(
+                        candidate,
+                        ToolKind::UndertaleModCli,
+                        deltamod_tools_runtime::pinned_release_sha256(
+                            ToolKind::UndertaleModCli,
+                            platform,
+                            arch,
+                        ),
+                    )
+                    .ok()
+                })
                 .is_some();
             Ok(Some(json!({
                 "available": verified,

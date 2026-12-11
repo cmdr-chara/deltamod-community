@@ -202,6 +202,37 @@ pub fn sha256_file(path: &Path) -> Result<String, RuntimeError> {
     Ok(hex::encode(hash.finalize()))
 }
 
+/// SHA-256 digest pinned from the checksummed upstream release artifact.
+///
+/// Executable pinning is intentionally independent of installer/acquisition
+/// time verification so later replacement of the packaged file is rejected.
+pub fn pinned_release_sha256(kind: ToolKind, platform: &str, arch: &str) -> Option<&'static str> {
+    match (kind, platform, arch) {
+        (ToolKind::G3mTool, "win32", "x64") => {
+            Some("a3955ac19512c7d6bb98ea81525023bb96d8250cab7cee79eb10a2b5ec5a84f4")
+        }
+        (ToolKind::G3mTool, "linux", "x64") => {
+            Some("97560ae104496f064dd10972be7ca4265a3e800789c0acc9c6453607953a9f0b")
+        }
+        (ToolKind::G3mTool, "darwin", "x64") => {
+            Some("d848feedd6b3b29c15f2746adc00dd824790670dc4f01aab8c1682feb3fc60c1")
+        }
+        (ToolKind::G3mTool, "darwin", "arm64") => {
+            Some("d9f7077a4cf1d10a9ffe90ced5f84f1e00c4b1d40b6f25d9428c764b5058d80b")
+        }
+        (ToolKind::UndertaleModCli, "win32", "x64") => {
+            Some("6baf2ac5a3916b72f9c1db0d98e7e3b88a69dea15198e87e893074d3d9b8f276")
+        }
+        (ToolKind::UndertaleModCli, "linux", "x64") => {
+            Some("255b38e95c74c9136a00bcf1f4c470ef1898eadcdfc340d092b682e58b0d22b1")
+        }
+        (ToolKind::UndertaleModCli, "darwin", "x64") => {
+            Some("339bc9714cca09936e27a4ea73853c520487b0f2e2da3918efd8f6aef50e2890")
+        }
+        _ => None,
+    }
+}
+
 pub fn verify_tool(
     path: &Path,
     kind: ToolKind,
@@ -1075,6 +1106,28 @@ mod tests {
     fn environment_is_scrubbed() {
         let e = scrubbed_env();
         assert!(!e.contains_key(std::ffi::OsStr::new("SECRET")));
+    }
+
+    #[test]
+    fn pinned_release_checksums_match_the_provenance_manifests() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let g3m = fs::read_to_string(root.join("tools/G3MTool.provenance.json")).unwrap();
+        let utmt = fs::read_to_string(root.join("tools/UndertaleModTool.provenance.json")).unwrap();
+        for (platform, arch) in [
+            ("win32", "x64"),
+            ("linux", "x64"),
+            ("darwin", "x64"),
+            ("darwin", "arm64"),
+        ] {
+            if let Some(digest) = pinned_release_sha256(ToolKind::G3mTool, platform, arch) {
+                assert!(g3m.contains(digest));
+            }
+        }
+        for (platform, arch) in [("win32", "x64"), ("linux", "x64"), ("darwin", "x64")] {
+            let digest = pinned_release_sha256(ToolKind::UndertaleModCli, platform, arch).unwrap();
+            assert!(utmt.contains(digest));
+        }
+        assert!(pinned_release_sha256(ToolKind::UndertaleModCli, "darwin", "arm64").is_none());
     }
 
     #[test]
