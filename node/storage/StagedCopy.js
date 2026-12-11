@@ -239,6 +239,23 @@ async function availableBytesFor(target) {
     return Number(stats.bavail) * Number(stats.bsize);
 }
 
+async function syncDirectory(target) {
+    let handle;
+    try {
+        handle = await fs.promises.open(target, 'r');
+        await handle.sync();
+    } catch (error) {
+        if (process.platform === 'win32' && ['EPERM', 'EACCES'].includes(error.code)) return;
+        throw new StagedCopyError('COPY_FAILED', `Failed to synchronize directory: ${error.message}`, {
+            source: target,
+            operation: 'syncdir',
+            cause: error.code
+        });
+    } finally {
+        if (handle) await handle.close().catch(() => {});
+    }
+}
+
 async function copyFileWithProgress(source, destination, context) {
     const attempts = Math.max(1, context.retries ?? 3);
     let lastError;
@@ -277,7 +294,15 @@ async function copyFileWithProgress(source, destination, context) {
                 });
                 input.on('error', reject);
                 output.on('error', reject);
-                output.on('finish', resolve);
+                output.on('finish', () => {
+                    try {
+                        if (typeof output.fd !== 'number') throw new Error('copy output is not open');
+                        fs.fsyncSync(output.fd);
+                        resolve();
+                    } catch (error) {
+                        reject(error);
+                    }
+                });
                 output.on('close', () => context.signal?.removeEventListener('abort', abort));
                 input.pipe(output);
             });
@@ -289,6 +314,9 @@ async function copyFileWithProgress(source, destination, context) {
                 type: 'file',
                 snapshot: context.snapshot
             });
+            if (process.platform !== 'win32') {
+                await fs.promises.chmod(destination, 0o600 | (context.sourceMode & 0o111));
+            }
             return;
         } catch (error) {
             lastError = error;
@@ -360,6 +388,7 @@ async function copyDirectoryAtomic(options) {
                 currentItem: entry.relative,
                 expectedSize: entry.size,
                 snapshot: entry.snapshot,
+                sourceMode: entry.snapshot.mode,
                 onProgress: options.onProgress
             });
             completedBytes += entry.size;
@@ -380,7 +409,13 @@ async function copyDirectoryAtomic(options) {
         if (await lstatOrNull(destination)) {
             throw new StagedCopyError('DESTINATION_EXISTS', `The destination already exists: ${destination}`, { destination });
         }
+        for (const entry of [...inventory.entries].reverse()) {
+            if (entry.type === 'directory') await syncDirectory(path.join(staging, entry.relative));
+        }
+        await syncDirectory(staging);
+        await syncDirectory(destinationParent);
         await fs.promises.rename(staging, destination);
+        await syncDirectory(destinationParent);
         return { operationId, destination, ...publicInventory(inventory), availableBytes, requiredBytes };
     } catch (error) {
         try {

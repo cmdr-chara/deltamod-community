@@ -104,6 +104,20 @@ it('fallback rejects source mutation before publishing the destination', async (
     expect(fs.readdirSync(root).some(name => name.includes('.importing-'))).toBe(false);
 });
 
+it('fallback preserves executable bits without importing permissive write bits', async () => {
+    if (process.platform === 'win32') return;
+    const root = temporaryRoot();
+    const source = path.join(root, 'source');
+    const destination = path.join(root, 'destination');
+    fs.mkdirSync(source);
+    fs.writeFileSync(path.join(source, 'run.sh'), '#!/bin/sh\n');
+    fs.chmodSync(path.join(source, 'run.sh'), 0o777);
+
+    await copyDirectoryAtomic({ source, destination, sidecarPath: undefined });
+    const mode = fs.statSync(path.join(destination, 'run.sh')).mode & 0o777;
+    expect(mode).toBe(0o711);
+});
+
 it('does not expose internal source snapshots in the fallback inventory API', async () => {
     const root = temporaryRoot();
     const source = path.join(root, 'source');
