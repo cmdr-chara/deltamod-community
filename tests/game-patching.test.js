@@ -322,7 +322,10 @@ describe('patch planning', () => {
             child.stdout = new EventEmitter();
             child.stderr = new EventEmitter();
             child.kill = vi.fn();
-            queueMicrotask(() => child.emit('close', 0));
+            queueMicrotask(() => {
+                fs.writeFileSync(path.join(options.cwd, args.at(-1)), 'patched');
+                child.emit('close', 0);
+            });
             return child;
         };
         process.env.NEXUS_API_KEY = 'test-secret';
@@ -511,6 +514,38 @@ describe('patch planning', () => {
         expect(result.patched).toBe(false);
         expect(result.log).toMatch(/exceeded the aggregate stdout\/stderr limit of 128 bytes/i);
         expect(terminateProcessTree).toHaveBeenCalledWith(child);
+    });
+
+    it('rejects oversized UndertaleModCli output and restores the target', async () => {
+        const data = fixture();
+        const gameData = path.join(data.game, 'data.win');
+        fs.writeFileSync(gameData, 'FORM-original');
+        fs.writeFileSync(path.join(data.mod, 'files', 'patch.csx'), 'script');
+        fs.writeFileSync(path.join(data.mod, 'modding.xml'), '<root><patch type="csx" patch="files/patch.csx" to="data.win"/></root>');
+        const spawnImpl = (command, args) => {
+            const child = new EventEmitter();
+            child.stdout = new EventEmitter();
+            child.stderr = new EventEmitter();
+            child.kill = vi.fn();
+            queueMicrotask(() => {
+                const output = args[args.indexOf('--output') + 1];
+                fs.writeFileSync(output, '');
+                fs.truncateSync(output, 8 * 1024 * 1024 * 1024 + 1);
+                child.emit('close', 0);
+            });
+            return child;
+        };
+
+        const result = await startGamePatch(data.game, data.mods, ['example-id'], null, null, {
+            platform: 'win32',
+            arch: 'x64',
+            undertaleModCliPath: process.execPath,
+            spawnImpl
+        });
+
+        expect(result.patched).toBe(false);
+        expect(result.log).toMatch(/artifact size limit|total size limit/i);
+        expect(fs.readFileSync(gameData, 'utf8')).toBe('FORM-original');
     });
 
     it('waits for UndertaleModCli output streams before reporting failure', async () => {

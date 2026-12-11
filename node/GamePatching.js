@@ -93,6 +93,15 @@ function verifyPatchSourceHash(patch) {
     }
 }
 
+function patchOutputSize(filePath, description) {
+    assertPatchFile(filePath, description);
+    const size = fs.lstatSync(filePath, { bigint: true }).size;
+    if (size > MAX_STAGED_ARTIFACT_BYTES) {
+        throw new Error(`${description} exceeds the supported artifact size limit.`);
+    }
+    return size;
+}
+
 
 function assertNoLinkedPathComponents(root, candidate, description) {
     const normalized = validateRelativePath(candidate);
@@ -1037,7 +1046,15 @@ async function startGamePatch(gamePath, modFolder, mods, logCallback, progressCa
     };
     writeJournal(gamePath, journal);
     let completed = 0;
+    let remainingOutputBytes = MAX_STAGED_TOTAL_BYTES;
     const progress = () => progressCallback?.((completed / plan.operationCount) * 100);
+    const verifyProducedOutput = (filePath, description) => {
+        const size = patchOutputSize(filePath, description);
+        if (size > remainingOutputBytes) {
+            throw new Error('Patch outputs exceed the supported total size limit.');
+        }
+        remainingOutputBytes -= size;
+    };
 
     try {
         for (const patch of plan.direct) {
@@ -1049,6 +1066,7 @@ async function startGamePatch(gamePath, modFolder, mods, logCallback, progressCa
             await backupTarget(patch.target, journal, gamePath, options);
             checkPatchCancelled(options.signal);
             fs.copyFileSync(patch.source, patch.target);
+            verifyProducedOutput(patch.target, `Patch output "${patch.to}"`);
             completed += 1;
             progress();
         }
@@ -1086,6 +1104,7 @@ async function startGamePatch(gamePath, modFolder, mods, logCallback, progressCa
                     path.relative(gamePath, group.target)
                 ], gamePath, options);
             }
+            verifyProducedOutput(group.target, `Patch output "${group.relativeTarget}"`);
             completed += 1;
             progress();
         }
@@ -1097,6 +1116,7 @@ async function startGamePatch(gamePath, modFolder, mods, logCallback, progressCa
             log(`Committing ${staged.group.patches.length} CSX script patch(es) to ${staged.group.relativeTarget}.`);
             await backupTarget(staged.group.target, journal, gamePath, options);
             checkPatchCancelled(options.signal);
+            verifyProducedOutput(staged.output, `Patch output "${staged.group.relativeTarget}"`);
             fs.copyFileSync(staged.output, staged.group.target);
             completed += 1;
             progress();
