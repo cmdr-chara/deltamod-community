@@ -1049,7 +1049,7 @@ async function runUndertaleModScripts(group, stagingRoot, log, options = {}) {
     const targetName = path.basename(group.target);
     const input = path.join(stagingRoot, `input-${crypto.randomUUID()}-${targetName}`);
     const output = path.join(stagingRoot, `output-${crypto.randomUUID()}-${targetName}`);
-    fs.copyFileSync(group.target, input, fs.constants.COPYFILE_EXCL);
+    copyPatchFileExclusive(group.target, input, `Patch target "${group.relativeTarget}"`);
     const modSnapshots = new Map();
     const stagedScripts = group.patches.map(patch => {
         let modSnapshot = modSnapshots.get(patch.modRoot);

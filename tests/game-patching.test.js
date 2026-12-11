@@ -307,12 +307,22 @@ describe('patch planning', () => {
             return child;
         };
 
-        const result = await startGamePatch(data.game, data.mods, ['example-id'], null, null, {
-            platform: 'win32',
-            arch: 'x64',
-            undertaleModCliPath: process.execPath,
-            spawnImpl
+        const originalCopyFile = fs.copyFileSync;
+        fs.copyFileSync = vi.fn((source, destination, mode) => {
+            if (source === gameData) throw new Error('CSX input staging must not copy through paths');
+            return originalCopyFile.call(fs, source, destination, mode);
         });
+        let result;
+        try {
+            result = await startGamePatch(data.game, data.mods, ['example-id'], null, null, {
+                platform: 'win32',
+                arch: 'x64',
+                undertaleModCliPath: process.execPath,
+                spawnImpl
+            });
+        } finally {
+            fs.copyFileSync = originalCopyFile;
+        }
 
         expect(result.patched).toBe(true);
         expect(fs.readFileSync(gameData, 'utf8')).toBe('FORM-original-patched');
