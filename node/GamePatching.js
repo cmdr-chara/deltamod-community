@@ -25,6 +25,9 @@ const MAX_PLAN_PATCHES = 10_000;
 const MAX_PLAN_STRING_BYTES = 32_768;
 const MAX_TRANSACTION_OPERATIONS = 10_000;
 const MAX_TRANSACTION_STRING_BYTES = 32_768;
+const MAX_SCRIPT_RESOURCE_ENTRIES = 50_000;
+const MAX_SCRIPT_RESOURCE_DEPTH = 32;
+const MAX_SCRIPT_RESOURCE_PATH_BYTES = 32_768;
 const JOURNAL_KEYS = new Set(['schemaVersion', 'transactionId', 'state', 'startedAt', 'completedAt', 'operations']);
 const JOURNAL_OPERATION_KEYS = new Set(['type', 'target', 'backup', 'state']);
 const UNDERTALE_MOD_CLI_LAYOUTS = Object.freeze({
@@ -351,38 +354,75 @@ function recheckPlanFiles(plan) {
     }
 }
 
-function treeSha256(directory) {
+function inspectScriptResourceTree(directory) {
     const entries = [];
-    const visit = (current, relative = '') => {
+    const visit = (current, relative = '', depth = 0) => {
+        if (depth > MAX_SCRIPT_RESOURCE_DEPTH) {
+            throw new Error(`Script resources exceed the nesting limit: ${relative || '.'}`);
+        }
         for (const entry of fs.readdirSync(current, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
+            if (entries.length >= MAX_SCRIPT_RESOURCE_ENTRIES) {
+                throw new Error('Script resources exceed the supported entry limit.');
+            }
             const absolute = path.join(current, entry.name);
             const childRelative = path.posix.join(relative, entry.name);
+            if (Buffer.byteLength(childRelative, 'utf8') > MAX_SCRIPT_RESOURCE_PATH_BYTES || childRelative.includes('\0')) {
+                throw new Error(`Script resource path exceeds the supported limit: ${childRelative}`);
+            }
             const stat = fs.lstatSync(absolute);
             if (stat.isSymbolicLink()) throw new Error(`Script resources contain a symbolic link: ${childRelative}`);
-            if (stat.isDirectory()) visit(absolute, childRelative);
-            else if (stat.isFile()) entries.push(`${childRelative}\0${sha256File(absolute)}\n`);
-            else throw new Error(`Script resources contain an unsupported file: ${childRelative}`);
+            if (stat.isDirectory()) {
+                entries.push({ type: 'directory', absolute, relative: childRelative });
+                visit(absolute, childRelative, depth + 1);
+            } else if (stat.isFile()) {
+                if (stat.nlink !== 1) throw new Error(`Script resources contain a hardlink: ${childRelative}`);
+                entries.push({ type: 'file', absolute, relative: childRelative });
+            } else {
+                throw new Error(`Script resources contain an unsupported file: ${childRelative}`);
+            }
         }
     };
     visit(directory);
+    return entries;
+}
+
+function treeSha256(directory) {
+    const entries = inspectScriptResourceTree(directory)
+        .filter(entry => entry.type === 'file')
+        .map(entry => `${entry.relative}\0${sha256File(entry.absolute)}\n`);
     return crypto.createHash('sha256').update(entries.join('')).digest('hex');
 }
 
 function copyTreeSnapshot(source, destination) {
     fs.mkdirSync(destination, { recursive: true });
-    for (const entry of fs.readdirSync(source, { withFileTypes: true })) {
-        const from = path.join(source, entry.name);
-        const to = path.join(destination, entry.name);
-        const stat = fs.lstatSync(from);
-        if (stat.isSymbolicLink()) throw new Error(`Script resources contain a symbolic link: ${entry.name}`);
-        if (stat.isDirectory()) copyTreeSnapshot(from, to);
-        else if (stat.isFile()) fs.copyFileSync(from, to, fs.constants.COPYFILE_EXCL);
-        else throw new Error(`Script resources contain an unsupported file: ${entry.name}`);
+    for (const entry of inspectScriptResourceTree(source)) {
+        const target = path.join(destination, ...entry.relative.split('/'));
+        if (entry.type === 'directory') {
+            fs.mkdirSync(target, { recursive: true });
+            continue;
+        }
+        const stat = fs.lstatSync(entry.absolute);
+        if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) {
+            throw new Error(`Script resource changed while it was being staged: ${entry.relative}`);
+        }
+        fs.copyFileSync(entry.absolute, target, fs.constants.COPYFILE_EXCL);
     }
 }
 
 function sha256File(filePath) {
-    return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
+    const hasher = crypto.createHash('sha256');
+    const descriptor = fs.openSync(filePath, 'r');
+    try {
+        const buffer = Buffer.allocUnsafe(1024 * 1024);
+        for (;;) {
+            const bytesRead = fs.readSync(descriptor, buffer, 0, buffer.length, null);
+            if (bytesRead === 0) break;
+            hasher.update(buffer.subarray(0, bytesRead));
+        }
+    } finally {
+        fs.closeSync(descriptor);
+    }
+    return hasher.digest('hex');
 }
 
 function journalPrimaryPath(gamePath) {

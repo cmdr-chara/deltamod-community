@@ -177,6 +177,25 @@ describe('patch planning', () => {
         expect(plan.scripts[0].target).toBe(gameData);
     });
 
+    it('rejects hard-linked or excessively deep CSX resources before execution', () => {
+        if (process.platform === 'win32') return;
+        const data = fixture();
+        const gameData = path.join(data.game, 'data.win');
+        fs.writeFileSync(gameData, 'FORM-original');
+        fs.writeFileSync(path.join(data.mod, 'files', 'patch.csx'), 'script');
+        fs.linkSync(path.join(data.mod, 'files', 'patch.csx'), path.join(data.mod, 'files', 'linked.csx'));
+        fs.writeFileSync(path.join(data.mod, 'modding.xml'), '<root><patch type="csx" patch="files/patch.csx" to="data.win"/></root>');
+        expect(() => buildPatchPlan(data.game, data.mods, ['example-id'])).toThrow(/hardlink/i);
+
+        fs.rmSync(path.join(data.mod, 'files', 'linked.csx'));
+        let nested = path.join(data.mod, 'files');
+        for (let index = 0; index < 34; index += 1) {
+            nested = path.join(nested, `d${index}`);
+            fs.mkdirSync(nested);
+        }
+        expect(() => buildPatchPlan(data.game, data.mods, ['example-id'])).toThrow(/nesting limit/i);
+    });
+
     it('rejects CSX scripts targeting a non-GameMaker file', () => {
         const data = fixture();
         fs.writeFileSync(path.join(data.mod, 'files', 'patch.csx'), 'return;');
