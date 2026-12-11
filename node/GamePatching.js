@@ -37,6 +37,8 @@ const MAX_SCRIPT_RESOURCE_ENTRIES = 50_000;
 const MAX_SCRIPT_RESOURCE_DEPTH = 32;
 const MAX_SCRIPT_RESOURCE_PATH_BYTES = 32_768;
 const MAX_TOOL_OUTPUT_BYTES = 1024 * 1024;
+const MAX_FULL_LOG_BYTES = 4 * 1024 * 1024;
+const FULL_LOG_TRUNCATED_NOTICE = '\n[Patch diagnostics truncated]\n';
 const JOURNAL_KEYS = new Set(['schemaVersion', 'transactionId', 'state', 'startedAt', 'completedAt', 'operations']);
 const JOURNAL_OPERATION_KEYS = new Set(['type', 'target', 'backup', 'state']);
 const UNDERTALE_MOD_CLI_LAYOUTS = Object.freeze({
@@ -938,6 +940,34 @@ function toolOutputLimit(options) {
     return limit;
 }
 
+function createBoundedPatchLog() {
+    const contentLimit = MAX_FULL_LOG_BYTES - Buffer.byteLength(FULL_LOG_TRUNCATED_NOTICE);
+    let text = '';
+    let bytes = 0;
+    let truncated = false;
+    return {
+        append(message) {
+            if (truncated) return;
+            const chunk = `${message}\n`;
+            const chunkBytes = Buffer.byteLength(chunk);
+            if (bytes + chunkBytes <= contentLimit) {
+                text += chunk;
+                bytes += chunkBytes;
+                return;
+            }
+            const remaining = Math.max(0, contentLimit - bytes);
+            if (remaining > 0) {
+                text += Buffer.from(chunk, 'utf8').subarray(0, remaining).toString('utf8');
+            }
+            bytes = contentLimit;
+            truncated = true;
+        },
+        text() {
+            return truncated ? `${text}${FULL_LOG_TRUNCATED_NOTICE}` : text;
+        }
+    };
+}
+
 function createToolOutputCapture(limit) {
     return {
         bytes: 0,
@@ -1168,11 +1198,11 @@ async function runUndertaleModScripts(group, stagingRoot, log, options = {}) {
 
 async function startGamePatch(gamePath, modFolder, mods, logCallback, progressCallback, options = {}) {
     validatePatchSignal(options.signal);
-    let fullLog = '';
+    const fullLog = createBoundedPatchLog();
     const log = (...args) => {
         const message = args.join(' ');
         console.log(message);
-        fullLog += `${message}\n`;
+        fullLog.append(message);
         logCallback?.(message);
     };
 
@@ -1184,7 +1214,7 @@ async function startGamePatch(gamePath, modFolder, mods, logCallback, progressCa
         recheckPlanFiles(plan);
         assertCsxRuntimeAvailable(plan, options);
     } catch (error) {
-        return { patched: false, log: error.message, fullLog };
+        return { patched: false, log: error.message, fullLog: fullLog.text() };
     }
 
     let patcherPath = null;
@@ -1195,14 +1225,14 @@ async function startGamePatch(gamePath, modFolder, mods, logCallback, progressCa
             assertPatchFile(patcherPath, 'G3MTool executable');
             if (process.platform !== 'win32') fs.chmodSync(patcherPath, 0o755);
         } catch (error) {
-            return { patched: false, log: error.message, fullLog };
+            return { patched: false, log: error.message, fullLog: fullLog.text() };
         }
     }
     const toolOptions = patcherPath ? { ...options, patcherPath } : options;
 
     if (plan.operationCount === 0) {
         progressCallback?.(100);
-        return { patched: true, log: '', fullLog };
+        return { patched: true, log: '', fullLog: fullLog.text() };
     }
 
     const scriptStagingRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'deltamod-csx-'));
@@ -1217,7 +1247,7 @@ async function startGamePatch(gamePath, modFolder, mods, logCallback, progressCa
         }
     } catch (error) {
         fs.rmSync(scriptStagingRoot, { recursive: true, force: true });
-        return { patched: false, log: error.message, fullLog };
+        return { patched: false, log: error.message, fullLog: fullLog.text() };
     }
 
     const journal = {
@@ -1337,11 +1367,11 @@ async function startGamePatch(gamePath, modFolder, mods, logCallback, progressCa
         journal.state = 'patched';
         journal.completedAt = new Date().toISOString();
         writeJournal(gamePath, journal);
-        return { patched: true, log: '', fullLog };
+        return { patched: true, log: '', fullLog: fullLog.text() };
     } catch (error) {
         log(`Patching failed: ${error.message}`);
         restore(gamePath);
-        return { patched: false, log: error.message, fullLog };
+        return { patched: false, log: error.message, fullLog: fullLog.text() };
     } finally {
         fs.rmSync(scriptStagingRoot, { recursive: true, force: true });
     }

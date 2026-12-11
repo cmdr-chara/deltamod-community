@@ -572,6 +572,46 @@ describe('patch planning', () => {
         expect(terminateProcessTree).toHaveBeenCalledWith(child);
     });
 
+    it('bounds aggregate patch diagnostics in the returned full log', async () => {
+        const data = fixture();
+        const xml = ['<root>'];
+        for (let index = 0; index < 5; index += 1) {
+            const targetName = `data-${index}.win`;
+            fs.writeFileSync(path.join(data.game, targetName), `original-${index}`);
+            xml.push(`<patch type="xdelta" patch="files/replacement.txt" to="${targetName}"/>`);
+        }
+        xml.push('</root>');
+        fs.writeFileSync(path.join(data.mod, 'modding.xml'), xml.join(''));
+        const spawnImpl = (command, args) => {
+            const child = new EventEmitter();
+            child.stdout = new EventEmitter();
+            child.stderr = new EventEmitter();
+            child.kill = vi.fn();
+            queueMicrotask(() => {
+                fs.writeFileSync(args.at(-1), 'patched');
+                child.stdout.emit('data', Buffer.alloc(1024 * 1024, 'x'));
+                child.emit('close', 0);
+            });
+            return child;
+        };
+        const originalWrite = process.stdout.write;
+        process.stdout.write = () => true;
+
+        let result;
+        try {
+            result = await startGamePatch(data.game, data.mods, ['example-id'], null, null, {
+                patcherPath: process.execPath,
+                spawnImpl
+            });
+        } finally {
+            process.stdout.write = originalWrite;
+        }
+
+        expect(result.patched).toBe(true);
+        expect(Buffer.byteLength(result.fullLog)).toBeLessThanOrEqual(4 * 1024 * 1024);
+        expect(result.fullLog).toContain('[Patch diagnostics truncated]');
+    });
+
     it('leaves the game unchanged when a CSX script fails', async () => {
         const data = fixture();
         const gameData = path.join(data.game, 'data.win');

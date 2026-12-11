@@ -129,6 +129,31 @@ fn run_g3m_private_group(
     })
 }
 
+pub(crate) const MAX_FULL_LOG_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const FULL_LOG_TRUNCATED_NOTICE: &str = "\n[Patch diagnostics truncated]\n";
+
+pub(crate) fn append_bounded_log(log: &mut String, message: &str) {
+    if log.ends_with(FULL_LOG_TRUNCATED_NOTICE) {
+        return;
+    }
+    let content_limit = MAX_FULL_LOG_BYTES - FULL_LOG_TRUNCATED_NOTICE.len();
+    if log.len() >= content_limit {
+        log.push_str(FULL_LOG_TRUNCATED_NOTICE);
+        return;
+    }
+    let remaining = content_limit - log.len();
+    if message.len() <= remaining {
+        log.push_str(message);
+        return;
+    }
+    let mut end = remaining;
+    while !message.is_char_boundary(end) {
+        end -= 1;
+    }
+    log.push_str(&message[..end]);
+    log.push_str(FULL_LOG_TRUNCATED_NOTICE);
+}
+
 impl Runtime {
     /// Migration bridge for the Tauri shell: output construction and approval
     /// use the hardened staging path (G3MTool runs only on private copies),
@@ -423,7 +448,7 @@ impl Runtime {
             )?;
             let output = produced.log;
             let event_output = (!output.is_empty()).then(|| format!("[G3MTOOL] {output}"));
-            full_log.push_str(&output);
+            append_bounded_log(&mut full_log, &output);
             completed += 1;
             emit(progress_event(
                 operation_id,

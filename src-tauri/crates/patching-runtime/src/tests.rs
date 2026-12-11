@@ -440,6 +440,18 @@ fn csx_tree_resources_enforce_depth_bounds() {
 }
 
 #[test]
+fn full_log_append_is_bounded_and_marks_truncation() {
+    let mut log = String::new();
+    let oversized = "x".repeat(crate::runtime_compatibility::MAX_FULL_LOG_BYTES + 128);
+
+    crate::runtime_compatibility::append_bounded_log(&mut log, &oversized);
+    crate::runtime_compatibility::append_bounded_log(&mut log, "additional diagnostics");
+
+    assert!(log.len() <= crate::runtime_compatibility::MAX_FULL_LOG_BYTES);
+    assert!(log.ends_with(crate::runtime_compatibility::FULL_LOG_TRUNCATED_NOTICE));
+}
+
+#[test]
 fn csx_tree_resources_enforce_total_size_bounds() {
     let root = tempfile::tempdir().unwrap();
     let source = root.path().join("source");
