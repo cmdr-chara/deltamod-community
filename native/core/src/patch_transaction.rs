@@ -345,7 +345,12 @@ pub fn restore(
                 .as_deref()
                 .ok_or(TransactionError::Invalid)?;
             let backup = relative(&backup_root, backup_name)?;
-            if !backup.exists() {
+            let backup_missing = match fs::symlink_metadata(&backup) {
+                Ok(_) => false,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => true,
+                Err(error) => return Err(TransactionError::Io(error)),
+            };
+            if backup_missing {
                 if operation.state == "pending" {
                     journal.operations.pop();
                     write_journal(journal_path, journal)?;
@@ -429,5 +434,39 @@ mod tests {
         assert_eq!(fs::read(game.join("data.win")).unwrap(), b"original");
         assert!(!journal_path.exists());
         assert!(!journal_backup_path(&journal_path).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pending_linked_backup_is_invalid_not_missing() {
+        let root = tempfile::tempdir().unwrap();
+        let game = root.path();
+        let journal_path = game.join(".deltamod-community-patch-journal.json");
+        let backup_root = game.join(".deltamod-community-patch-backups").join("1-1");
+        fs::create_dir_all(&backup_root).unwrap();
+        std::os::unix::fs::symlink(game.join("missing-target"), backup_root.join("data.win"))
+            .unwrap();
+
+        let mut journal = Journal {
+            schema_version: 1,
+            transaction_id: "1-1".into(),
+            state: "patching".into(),
+            started_at: None,
+            completed_at: None,
+            operations: vec![Operation {
+                kind: "restore".into(),
+                target: "data.win".into(),
+                backup: Some("data.win".into()),
+                state: "pending".into(),
+            }],
+        };
+
+        let error = restore(game, &journal_path, &mut journal).unwrap_err();
+        assert!(matches!(error, TransactionError::Invalid));
+        assert_eq!(journal.operations.len(), 1);
+        assert!(fs::symlink_metadata(backup_root.join("data.win"))
+            .unwrap()
+            .file_type()
+            .is_symlink());
     }
 }
