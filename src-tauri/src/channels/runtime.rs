@@ -1,4 +1,7 @@
-use crate::{error, state::AppState};
+use crate::{
+    error,
+    state::{valid_game_id, AppState},
+};
 use deltamod_patching_runtime::{Compatibility, RequiredFile};
 use deltamod_product_contracts::{PreflightTransactionRoot, ValidatedRelativePath};
 use deltamod_profile_install_runtime::MAX_LEGACY_INSTALLATION_INDEX;
@@ -69,15 +72,6 @@ pub(crate) fn active_game_id(state: &AppState) -> Option<String> {
         .and_then(Value::as_str)
         .filter(|value| !value.is_empty())
         .map(str::to_owned)
-}
-
-fn valid_game_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 128
-        && !id.starts_with('.')
-        && id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
 }
 
 fn game_name(state: &AppState, id: &str) -> String {

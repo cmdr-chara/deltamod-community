@@ -28,7 +28,7 @@ use serde_json::json;
 use std::{
     collections::{BTreeMap, HashMap},
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64},
         Arc, Mutex,
@@ -589,14 +589,17 @@ fn patching_runtime(
 
 /// Where "Add Windows reference files" stores a game's unmodified primary-platform files.
 /// The folder may not exist yet; patching checks for each file when it is needed.
-pub(crate) fn reference_files_root(root: &DataRoot, game_id: &str) -> Option<PathBuf> {
-    let safe = !game_id.is_empty()
+pub(crate) fn valid_game_id(game_id: &str) -> bool {
+    !game_id.is_empty()
         && game_id.len() <= 128
         && !game_id.starts_with('.')
         && game_id
             .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'));
-    safe.then(|| root.root.join("reference-files").join(game_id))
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
+}
+
+pub(crate) fn reference_files_root(root: &DataRoot, game_id: &str) -> Option<PathBuf> {
+    valid_game_id(game_id).then(|| root.root.join("reference-files").join(game_id))
 }
 
 fn patch_definition(
@@ -607,11 +610,16 @@ fn patch_definition(
     let game = store
         .get("gamePid")
         .and_then(serde_json::Value::as_str)
+        .filter(|id| valid_game_id(id))
         .and_then(|id| {
-            deltamod_storage_domain::load_json::<serde_json::Value>(
-                &resources.join("games").join(format!("{id}.json")),
+            let file_name = format!("{id}.json");
+            let bytes = deltamod_tools_runtime::read_relative_regular_file(
+                &resources.join("games"),
+                Path::new(&file_name),
+                64 * 1024,
             )
-            .ok()
+            .ok()?;
+            deltamod_storage_domain::parse_legacy_json::<serde_json::Value>(&bytes).ok()
         });
     let definition = game
         .as_ref()
@@ -675,8 +683,13 @@ fn index_mod_images(packet_roots: &HashMap<String, PathBuf>) -> HashMap<String, 
             {
                 return None;
             }
-            let value: serde_json::Value =
-                serde_json::from_slice(&fs::read(metadata_path).ok()?).ok()?;
+            let bytes = deltamod_tools_runtime::read_relative_regular_file(
+                root,
+                Path::new("__deltaID.json"),
+                64 * 1024,
+            )
+            .ok()?;
+            let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
             let uid = value.get("uniqueId")?.as_str()?;
             if uid.is_empty() || uid.len() > 256 || uid.chars().any(char::is_control) {
                 return None;
@@ -688,4 +701,60 @@ fn index_mod_images(packet_roots: &HashMap<String, PathBuf>) -> HashMap<String, 
 
 fn load_preferences(root: &DataRoot) -> Preferences {
     deltamod_storage_domain::load_json(&root.root.join("preferences.json")).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod state_tests {
+    use super::*;
+
+    fn test_root(label: &str) -> PathBuf {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "deltamod-state-{label}-{}-{nonce}",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn patch_definition_does_not_escape_the_packaged_games_root() {
+        let root = test_root("game-path");
+        let resources = root.join("resources");
+        fs::create_dir_all(resources.join("games")).unwrap();
+        fs::write(
+            root.join("escape.json"),
+            r#"{"platforms":{"linux":{"dataFiles":["evil.win"]}}}"#,
+        )
+        .unwrap();
+        let mut store = serde_json::Map::new();
+        store.insert("gamePid".into(), json!("../escape"));
+
+        let definition = patch_definition(&resources, &store, "linux");
+
+        assert_eq!(definition.data_files, vec!["data.win".to_owned()]);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mod_image_index_ignores_hardlinked_identity_files() {
+        let root = test_root("mod-image");
+        let packet = root.join("packet");
+        fs::create_dir_all(&packet).unwrap();
+        fs::write(packet.join("icon.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+        fs::write(packet.join("__deltaID.json"), br#"{"uniqueId":"uid"}"#).unwrap();
+        let roots = HashMap::from([("packet".to_owned(), packet.clone())]);
+        assert_eq!(
+            index_mod_images(&roots).get("uid"),
+            Some(&"packet://packet/icon.png".to_owned())
+        );
+
+        let shared = root.join("shared-identity.json");
+        fs::rename(packet.join("__deltaID.json"), &shared).unwrap();
+        fs::hard_link(&shared, packet.join("__deltaID.json")).unwrap();
+        assert!(index_mod_images(&roots).is_empty());
+        let _ = fs::remove_dir_all(root);
+    }
 }
