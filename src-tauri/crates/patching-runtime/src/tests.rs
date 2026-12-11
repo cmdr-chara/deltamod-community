@@ -440,6 +440,18 @@ fn csx_tree_resources_enforce_depth_bounds() {
 }
 
 #[test]
+fn output_budget_rejects_overflow_and_tracks_remaining_bytes() {
+    let mut remaining = 16_u64;
+
+    crate::runtime_compatibility::account_output_size(&mut remaining, 7).unwrap();
+    assert_eq!(remaining, 9);
+    assert!(crate::runtime_compatibility::account_output_size(&mut remaining, 10).is_err());
+    assert_eq!(remaining, 9);
+    crate::runtime_compatibility::account_output_size(&mut remaining, 9).unwrap();
+    assert_eq!(remaining, 0);
+}
+
+#[test]
 fn full_log_append_is_bounded_and_marks_truncation() {
     let mut log = String::new();
     let oversized = "x".repeat(crate::runtime_compatibility::MAX_FULL_LOG_BYTES + 128);

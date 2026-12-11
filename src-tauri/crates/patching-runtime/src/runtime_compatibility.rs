@@ -1,5 +1,5 @@
 use super::*;
-use deltamod_tools_runtime::copy_relative_regular_file_verified;
+use deltamod_tools_runtime::{copy_relative_regular_file_verified, VerifiedFile};
 
 fn remove_linked_publish_race(target: &Path) {
     if fs::symlink_metadata(target)
@@ -15,7 +15,7 @@ fn copy_exclusive_verified(
     relative_source: &Path,
     target: &Path,
     expected_sha256: Option<&str>,
-) -> Result<(), Error> {
+) -> Result<VerifiedFile, Error> {
     let copied = match copy_relative_regular_file_verified(
         source_root,
         relative_source,
@@ -43,14 +43,14 @@ fn copy_exclusive_verified(
             & 0o7777;
         fs::set_permissions(target, fs::Permissions::from_mode(mode))?;
     }
-    Ok(())
+    Ok(copied)
 }
 
 fn copy_absolute_exclusive_verified(
     source: &Path,
     target: &Path,
     expected_sha256: Option<&str>,
-) -> Result<(), Error> {
+) -> Result<VerifiedFile, Error> {
     let parent = source.parent().ok_or(Error::InvalidTarget)?;
     let name = source.file_name().ok_or(Error::InvalidTarget)?;
     copy_exclusive_verified(parent, Path::new(name), target, expected_sha256)
@@ -59,6 +59,7 @@ fn copy_absolute_exclusive_verified(
 struct PrivateG3mOutput {
     _scratch: TempDir,
     path: PathBuf,
+    size: u64,
     sha256: String,
     log: String,
 }
@@ -124,6 +125,7 @@ fn run_g3m_private_group(
     Ok(PrivateG3mOutput {
         _scratch: scratch,
         path: output,
+        size: inspected.size(),
         sha256: inspected.sha256().to_owned(),
         log,
     })
@@ -131,6 +133,16 @@ fn run_g3m_private_group(
 
 pub(crate) const MAX_FULL_LOG_BYTES: usize = 4 * 1024 * 1024;
 pub(crate) const FULL_LOG_TRUNCATED_NOTICE: &str = "\n[Patch diagnostics truncated]\n";
+
+pub(crate) fn account_output_size(remaining: &mut u64, size: u64) -> Result<(), Error> {
+    if size > *remaining {
+        return Err(Error::Tool(
+            "Patch outputs exceed the supported total size limit".into(),
+        ));
+    }
+    *remaining -= size;
+    Ok(())
+}
 
 pub(crate) fn append_bounded_log(log: &mut String, message: &str) {
     if log.ends_with(FULL_LOG_TRUNCATED_NOTICE) {
@@ -386,6 +398,7 @@ impl Runtime {
     ) -> Result<String, Error> {
         let mut completed = 0;
         let mut full_log = String::new();
+        let mut remaining_output_bytes = MAX_STAGED_TOTAL_BYTES;
         for patch in plan.patches.iter().filter(|patch| {
             matches!(
                 patch.candidate.patch_type,
@@ -395,7 +408,7 @@ impl Runtime {
             check_cancel(cancelled)?;
             verify_approved_source(patch)?;
             backup_target(plan, patch, journal_path, journal)?;
-            copy_exclusive_verified(
+            let copied = copy_exclusive_verified(
                 &patch.candidate.mod_root,
                 Path::new(
                     &checked_relative(&patch.candidate.patch).map_err(|_| Error::InvalidTarget)?,
@@ -403,6 +416,7 @@ impl Runtime {
                 &patch.target,
                 Some(&patch.source_sha256),
             )?;
+            account_output_size(&mut remaining_output_bytes, copied.size())?;
             completed += 1;
             emit(progress_event(
                 operation_id,
@@ -441,6 +455,7 @@ impl Runtime {
             let tool = g3m.ok_or_else(|| Error::Tool("G3MTool is missing".into()))?;
             let produced =
                 run_g3m_private_group(tool, &base_root, &base_relative, &patches, cancelled)?;
+            account_output_size(&mut remaining_output_bytes, produced.size)?;
             copy_absolute_exclusive_verified(
                 &produced.path,
                 &patch.target,
@@ -466,8 +481,10 @@ impl Runtime {
             let output = scripts
                 .get(&target)
                 .ok_or_else(|| Error::Tool("UndertaleModCli output is missing".into()))?;
-            regular_file(output)?;
-            copy_absolute_exclusive_verified(output, &patch.target, None)?;
+            let inspected = inspect_regular_file(output, MAX_STAGED_ARTIFACT_BYTES)
+                .map_err(|error| Error::Tool(error.to_string()))?;
+            account_output_size(&mut remaining_output_bytes, inspected.size())?;
+            copy_absolute_exclusive_verified(output, &patch.target, Some(inspected.sha256()))?;
             completed += 1;
             emit(progress_event(
                 operation_id,
