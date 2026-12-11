@@ -363,14 +363,12 @@ fn choose_undertale_mod_tool<D: DialogBackend>(
         .map_err(|_| invalid("undertaleModTool:choose"))?;
     if let Some(path) = &selected {
         let config = state.data_root.root.join("undertale-mod-tool.json");
-        let temporary = state.data_root.root.join(".undertale-mod-tool.json.tmp");
-        fs::write(
-            &temporary,
-            serde_json::to_vec_pretty(&json!({"schemaVersion":1,"executable":path}))
-                .map_err(|_| error::internal())?,
+        deltamod_storage_domain::atomic_write_json(
+            &config,
+            &json!({"schemaVersion":1,"executable":path}),
+            false,
         )
         .map_err(|_| error::internal())?;
-        fs::rename(temporary, config).map_err(|_| error::internal())?;
     }
     serde_json::to_value(tool_choice_result(selected.as_deref())).map_err(|_| error::internal())
 }
