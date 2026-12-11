@@ -1,4 +1,6 @@
 use super::*;
+use crate::entries::{extract_seven, inventory_tar};
+use sevenz_rust2::Archive as SevenArchive;
 use std::io::Write;
 use zip::write::SimpleFileOptions;
 
