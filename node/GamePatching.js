@@ -1108,11 +1108,18 @@ async function startGamePatch(gamePath, modFolder, mods, logCallback, progressCa
         return { patched: false, log: error.message, fullLog };
     }
 
+    let patcherPath = null;
     if (plan.merged.length > 0) {
-        const patcherPath = patcherPathFor();
-        if (!fs.existsSync(patcherPath)) throw new Error('G3MTool is missing from the tools directory.');
-        if (process.platform !== 'win32') fs.chmodSync(patcherPath, 0o755);
+        try {
+            patcherPath = options.patcherPath || patcherPathFor();
+            if (!fs.existsSync(patcherPath)) throw new Error('G3MTool is missing from the tools directory.');
+            assertPatchFile(patcherPath, 'G3MTool executable');
+            if (process.platform !== 'win32') fs.chmodSync(patcherPath, 0o755);
+        } catch (error) {
+            return { patched: false, log: error.message, fullLog };
+        }
     }
+    const toolOptions = patcherPath ? { ...options, patcherPath } : options;
 
     if (plan.operationCount === 0) {
         progressCallback?.(100);
@@ -1191,7 +1198,7 @@ async function startGamePatch(gamePath, modFolder, mods, logCallback, progressCa
                     ...group.patches.map(patch => patch.source),
                     '-a',
                     group.target
-                ], gamePath, options);
+                ], gamePath, toolOptions);
             } else {
                 await g3mtool(log, [
                     'patch',
@@ -1199,7 +1206,7 @@ async function startGamePatch(gamePath, modFolder, mods, logCallback, progressCa
                     path.relative(gamePath, backup),
                     group.patches[0].source,
                     path.relative(gamePath, group.target)
-                ], gamePath, options);
+                ], gamePath, toolOptions);
             }
             verifyProducedOutput(group.target, `Patch output "${group.relativeTarget}"`);
             completed += 1;

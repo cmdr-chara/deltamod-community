@@ -329,6 +329,23 @@ describe('patch planning', () => {
         expect(fs.readFileSync(gameData, 'utf8')).toBe('FORM-original');
     });
 
+    it('rejects a linked G3MTool executable before spawning it', async () => {
+        const data = fixture();
+        fs.writeFileSync(path.join(data.mod, 'modding.xml'), '<root><patch type="xdelta" patch="files/replacement.txt" to="data/target.txt"/></root>');
+        const linkedTool = path.join(data.root, 'linked-g3mtool');
+        fs.symlinkSync(process.execPath, linkedTool);
+        const spawnImpl = vi.fn();
+
+        const result = await startGamePatch(data.game, data.mods, ['example-id'], null, null, {
+            patcherPath: linkedTool,
+            spawnImpl
+        });
+
+        expect(result.patched).toBe(false);
+        expect(result.log).toMatch(/G3MTool executable is not a regular file/i);
+        expect(spawnImpl).not.toHaveBeenCalled();
+    });
+
     it('runs G3MTool with a scrubbed environment', async () => {
         const data = fixture();
         fs.writeFileSync(path.join(data.mod, 'modding.xml'), '<root><patch type="xdelta" patch="files/replacement.txt" to="data/target.txt"/></root>');
