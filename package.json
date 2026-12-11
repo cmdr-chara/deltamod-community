@@ -76,7 +76,7 @@
     "7zip-bin": "5.2.0",
     "7zip-min": "^3.0.1",
     "axios": "^1.21.0",
-    "cheerio": "^1.2.0",
+    "htmlparser2": "^10.1.0",
     "js-toml": "^2.0.1",
     "mime-types": "^3.0.2",
     "react": "^19.3.1",

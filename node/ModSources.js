@@ -2,7 +2,7 @@
 // Modified for Deltamod Community on 2026-07-29.
 // Licensed under the EUPL 1.2.
 
-const cheerio = require('cheerio');
+const { parseDocument } = require('htmlparser2');
 const convert = require('xml-js');
 const { z } = require('zod');
 const { fetchWithValidatedRedirects, validateRemoteUrl } = require('./security/RemoteSecurity');
@@ -263,10 +263,19 @@ function xmlText(node) {
     return String(node._cdata ?? node._text ?? '');
 }
 
+function appendVisibleText(node, parts) {
+    if (node.type === 'text' || node.type === 'cdata') {
+        parts.push(node.data);
+        return;
+    }
+    if (node.type === 'script' || node.type === 'style' || node.name === 'img') return;
+    for (const child of node.children || []) appendVisibleText(child, parts);
+}
+
 function stripMarkup(value) {
-    const $ = cheerio.load(String(value || ''));
-    $('img,script,style').remove();
-    return $.root().text().replace(/\s+/g, ' ').trim();
+    const parts = [];
+    appendVisibleText(parseDocument(String(value || '')), parts);
+    return parts.join('').replace(/\s+/g, ' ').trim();
 }
 
 function normalizeModDbFeed(xml, query = '') {

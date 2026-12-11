@@ -258,6 +258,19 @@ describe('Nexus Mods normalization and download host containment', () => {
         expect(records[0].sourceUrl).toBe('https://www.nexusmods.com/deltarune/mods/42');
     });
 
+    it('removes embedded markup while preserving text and entities', () => {
+        expect(normalizeNexusMods([{
+            mod_id: 42,
+            name: 'A useful patch',
+            summary: '<b>A</b>&amp;<i>B</i><script>bad()</script><style>.bad{}</style><img src="https://evil.example/x.png">'
+        }], 'deltarune')[0].summary).toBe('A&B');
+        expect(normalizeNexusMods([{
+            mod_id: 42,
+            name: 'A useful patch',
+            summary: '<p>Hello</p> <p>world</p>'
+        }], 'deltarune')[0].summary).toBe('Hello world');
+    });
+
     it('builds a full-catalogue GraphQL title search and normalizes API v2 records', () => {
         expect(buildNexusSearchVariables(
             'deltarune',
