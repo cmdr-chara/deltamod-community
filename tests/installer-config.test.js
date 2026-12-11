@@ -45,7 +45,10 @@ describe('Windows installer branding', () => {
         const packageJson = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
         const setupHtml = fs.readFileSync(path.join(root, 'web', 'installer', 'index.html'), 'utf8');
         const setupScript = fs.readFileSync(path.join(root, 'web', 'installer', 'index.js'), 'utf8');
-        const shell = fs.readFileSync(path.join(root, 'src-tauri', 'src', 'main.rs'), 'utf8');
+        const shell = [
+            fs.readFileSync(path.join(root, 'src-tauri', 'src', 'main.rs'), 'utf8'),
+            fs.readFileSync(path.join(root, 'src-tauri', 'src', 'installer.rs'), 'utf8')
+        ].join('\n');
         const workflow = fs.readFileSync(path.join(root, '.github', 'workflows', 'tauri-release.yml'), 'utf8');
 
         expect(packageJson.scripts['build:installer']).toBe('node scripts/build-installer.js');
