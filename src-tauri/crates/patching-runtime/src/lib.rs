@@ -33,10 +33,10 @@ use deltamod_product_contracts::{
     ValidatedRelativePath,
 };
 use deltamod_tools_runtime::{
-    g3m_apply, g3m_merge, inspect_regular_file, inspect_relative_regular_file,
-    read_relative_regular_file, run_bounded_with_cancel_probe, sha256_file, undertale_mod_cli,
-    verify_tool, RuntimeError as ToolRuntimeError, ToolKind, ToolPath, DEFAULT_TIMEOUT,
-    MAX_OUTPUT_BYTES,
+    copy_relative_regular_file_verified, g3m_apply, g3m_merge, inspect_regular_file,
+    inspect_relative_regular_file, read_relative_regular_file, run_bounded_with_cancel_probe,
+    undertale_mod_cli, verify_tool, RuntimeError as ToolRuntimeError, ToolKind, ToolPath,
+    DEFAULT_TIMEOUT, MAX_OUTPUT_BYTES,
 };
 use deltamod_updater_launch_runtime::{GameRuntime, LaunchDisposition};
 use serde::{Deserialize, Serialize};
@@ -57,6 +57,9 @@ pub const JOURNAL_NAME: &str = ".deltamod-community-patch-journal.json";
 const MAX_SELECTED_MODS: usize = 1_000;
 const MAX_ID_BYTES: usize = 256;
 const MAX_METADATA_BYTES: u64 = 1024 * 1024;
+const MAX_SCRIPT_RESOURCE_ENTRIES: usize = 50_000;
+const MAX_SCRIPT_RESOURCE_DEPTH: usize = 32;
+const MAX_SCRIPT_RESOURCE_PATH_BYTES: usize = 32_768;
 static TRANSACTION_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Error)]
@@ -485,8 +488,20 @@ fn regular_file(path: &Path) -> Result<(), Error> {
     Ok(())
 }
 fn verify_approved_source(patch: &Patch) -> Result<(), Error> {
-    let current = sha256_file(&patch.source).map_err(|error| Error::Plan(error.to_string()))?;
-    if current != patch.source_sha256 {
+    let relative = checked_relative(&patch.candidate.patch).map_err(|_| Error::InvalidTarget)?;
+    if patch.candidate.mod_root.join(&relative) != patch.source {
+        return Err(Error::Plan(format!(
+            "Patch source \"{}\" changed after approval",
+            patch.candidate.patch
+        )));
+    }
+    let inspected = inspect_relative_regular_file(
+        &patch.candidate.mod_root,
+        &relative,
+        MAX_STAGED_ARTIFACT_BYTES,
+    )
+    .map_err(|error| Error::Plan(error.to_string()))?;
+    if inspected.sha256() != patch.source_sha256 {
         return Err(Error::Plan(format!(
             "Patch source \"{}\" changed after approval",
             patch.candidate.patch
@@ -494,38 +509,84 @@ fn verify_approved_source(patch: &Patch) -> Result<(), Error> {
     }
     Ok(())
 }
-fn tree_sha256(root: &Path) -> Result<String, Error> {
-    fn visit(root: &Path, current: &Path, entries: &mut Vec<String>) -> Result<(), Error> {
+struct ScriptResourceEntry {
+    relative: PathBuf,
+    directory: bool,
+}
+
+fn inspect_script_resource_tree(root: &Path) -> Result<Vec<ScriptResourceEntry>, Error> {
+    fn visit(
+        current: &Path,
+        relative: &Path,
+        depth: usize,
+        entries: &mut Vec<ScriptResourceEntry>,
+    ) -> Result<(), Error> {
+        if depth > MAX_SCRIPT_RESOURCE_DEPTH {
+            return Err(Error::Plan(format!(
+                "Script resources exceed the nesting limit: {}",
+                relative.display()
+            )));
+        }
         let mut children = fs::read_dir(current)?.collect::<Result<Vec<_>, _>>()?;
         children.sort_by_key(|entry| entry.file_name());
-        for entry in children {
-            let path = entry.path();
-            let metadata = fs::symlink_metadata(&path)?;
+        for child in children {
+            if entries.len() >= MAX_SCRIPT_RESOURCE_ENTRIES {
+                return Err(Error::Plan(
+                    "Script resources exceed the supported entry limit".into(),
+                ));
+            }
+            let child_relative = if relative.as_os_str().is_empty() {
+                PathBuf::from(child.file_name())
+            } else {
+                relative.join(child.file_name())
+            };
+            if child_relative.as_os_str().as_encoded_bytes().len() > MAX_SCRIPT_RESOURCE_PATH_BYTES
+            {
+                return Err(Error::Plan(format!(
+                    "Script resource path exceeds the supported limit: {}",
+                    child_relative.display()
+                )));
+            }
+            let metadata = fs::symlink_metadata(child.path())?;
             if metadata.file_type().is_symlink() {
                 return Err(Error::Plan(
                     "Script resources contain a symbolic link".into(),
                 ));
             }
-            if metadata.is_dir() {
-                visit(root, &path, entries)?;
-            } else if metadata.is_file() {
-                let relative = path
-                    .strip_prefix(root)
-                    .map_err(|_| Error::Plan("Script resource escaped its root".into()))?
-                    .to_string_lossy()
-                    .replace('\\', "/");
-                let hash = sha256_file(&path).map_err(|error| Error::Plan(error.to_string()))?;
-                entries.push(format!("{relative}\0{hash}\n"));
-            } else {
+            let directory = metadata.is_dir();
+            if !directory && !metadata.is_file() {
                 return Err(Error::Plan(
                     "Script resources contain an unsupported file".into(),
                 ));
             }
+            entries.push(ScriptResourceEntry {
+                relative: child_relative.clone(),
+                directory,
+            });
+            if directory {
+                visit(&child.path(), &child_relative, depth + 1, entries)?;
+            }
         }
         Ok(())
     }
+
     let mut entries = Vec::new();
-    visit(root, root, &mut entries)?;
+    visit(root, Path::new(""), 0, &mut entries)?;
+    Ok(entries)
+}
+
+fn tree_sha256(root: &Path) -> Result<String, Error> {
+    let mut entries = Vec::new();
+    for entry in inspect_script_resource_tree(root)?
+        .into_iter()
+        .filter(|entry| !entry.directory)
+    {
+        let relative = entry.relative.to_string_lossy().replace('\\', "/");
+        let inspected =
+            inspect_relative_regular_file(root, &entry.relative, MAX_STAGED_ARTIFACT_BYTES)
+                .map_err(|error| Error::Plan(error.to_string()))?;
+        entries.push(format!("{relative}\0{}\n", inspected.sha256()));
+    }
     let digest = sha2_digest(entries.concat().as_bytes());
     Ok(digest)
 }
@@ -535,24 +596,19 @@ fn sha2_digest(bytes: &[u8]) -> String {
 }
 fn copy_tree(source: &Path, destination: &Path) -> Result<(), Error> {
     fs::create_dir_all(destination)?;
-    for entry in fs::read_dir(source)? {
-        let entry = entry?;
-        let m = fs::symlink_metadata(entry.path())?;
-        let to = destination.join(entry.file_name());
-        if m.file_type().is_symlink() {
-            return Err(Error::Plan(
-                "Script resources contain a symbolic link".into(),
-            ));
+    for entry in inspect_script_resource_tree(source)? {
+        let target = destination.join(&entry.relative);
+        if entry.directory {
+            fs::create_dir_all(&target)?;
+            continue;
         }
-        if m.is_dir() {
-            copy_tree(&entry.path(), &to)?;
-        } else if m.is_file() {
-            fs::copy(entry.path(), to)?;
-        } else {
-            return Err(Error::Plan(
-                "Script resources contain an unsupported file".into(),
-            ));
-        }
+        copy_relative_regular_file_verified(
+            source,
+            &entry.relative,
+            &target,
+            MAX_STAGED_ARTIFACT_BYTES,
+        )
+        .map_err(|error| Error::Plan(error.to_string()))?;
     }
     Ok(())
 }

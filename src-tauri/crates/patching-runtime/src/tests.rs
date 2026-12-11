@@ -389,6 +389,57 @@ fn patch_plan_accepts_legacy_xml_fragments() {
 }
 
 #[test]
+fn csx_tree_copy_preserves_verified_resource_shape() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("source");
+    let destination = root.path().join("destination");
+    fs::create_dir_all(source.join("nested")).unwrap();
+    fs::write(source.join("patch.csx"), b"script").unwrap();
+    fs::write(source.join("nested/companion.txt"), b"companion").unwrap();
+
+    copy_tree(&source, &destination).unwrap();
+
+    assert_eq!(fs::read(destination.join("patch.csx")).unwrap(), b"script");
+    assert_eq!(
+        fs::read(destination.join("nested/companion.txt")).unwrap(),
+        b"companion"
+    );
+    assert_eq!(
+        tree_sha256(&source).unwrap(),
+        tree_sha256(&destination).unwrap()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn csx_tree_copy_rejects_hardlinked_resources() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("source");
+    let destination = root.path().join("destination");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(source.join("patch.csx"), b"script").unwrap();
+    fs::write(source.join("companion.txt"), b"companion").unwrap();
+    fs::hard_link(source.join("companion.txt"), source.join("alias.txt")).unwrap();
+
+    assert!(tree_sha256(&source).is_err());
+    assert!(copy_tree(&source, &destination).is_err());
+}
+
+#[test]
+fn csx_tree_resources_enforce_depth_bounds() {
+    let root = tempfile::tempdir().unwrap();
+    let mut nested = root.path().join("source");
+    fs::create_dir_all(&nested).unwrap();
+    for index in 0..33 {
+        nested = nested.join(format!("d{index}"));
+        fs::create_dir(&nested).unwrap();
+    }
+    fs::write(nested.join("patch.csx"), b"script").unwrap();
+
+    assert!(tree_sha256(&root.path().join("source")).is_err());
+}
+
+#[test]
 fn direct_patch_is_journaled_and_restorable() {
     let root = tempfile::tempdir().unwrap();
     let game = root.path().join("game");
