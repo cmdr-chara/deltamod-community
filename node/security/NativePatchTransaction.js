@@ -9,9 +9,13 @@ function sidecarPath(override) {
     if (override) return path.resolve(override);
     if (process.platform !== 'win32' || process.arch !== 'x64') return null;
     const executable = 'deltamod-patch-transaction-worker.exe';
-    const candidates = [];
-    if (process.resourcesPath) candidates.push(path.join(process.resourcesPath, 'app.asar.unpacked', 'native', 'patch-transaction-worker', 'bin', 'win32-x64', executable));
-    return candidates.find(fs.existsSync) || (override ? path.resolve(override) : null);
+    if (process.resourcesPath) {
+        const unpacked = path.join(process.resourcesPath, 'app.asar.unpacked', 'native', 'patch-transaction-worker', 'bin', 'win32-x64', executable);
+        if (fs.existsSync(unpacked)) return unpacked;
+    }
+    const packaged = path.join(__dirname, '..', '..', 'native', 'patch-transaction-worker', 'bin', 'win32-x64', executable);
+    if (fs.existsSync(packaged)) return packaged;
+    return path.join(__dirname, '..', '..', 'native', 'target', 'debug', executable);
 }
 
 function failure(message) {
