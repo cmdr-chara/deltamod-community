@@ -441,16 +441,32 @@ function writeJournal(gamePath, journal) {
     writeJournalSync(journalPrimaryPath(gamePath), journal);
 }
 
+function lstatOrNull(filePath) {
+    try {
+        return fs.lstatSync(filePath);
+    } catch (error) {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+    }
+}
+
+function assertTransactionRegularFile(filePath) {
+    const stat = fs.lstatSync(filePath);
+    if (!stat.isFile() || stat.isSymbolicLink()) throw invalidRecoveryJournal();
+    if (process.platform !== 'win32' && stat.nlink !== 1) throw invalidRecoveryJournal();
+}
+
 function backupTargetFallback(target, journal, gamePath) {
     const gameRoot = path.resolve(gamePath);
     validateRecoveryJournal(journal, gameRoot);
     const targetRelative = path.relative(gameRoot, target);
     const backupRoot = resolveWithin(gameRoot, path.join(BACKUP_DIRECTORY_NAME, journal.transactionId));
     fs.mkdirSync(path.dirname(target), { recursive: true });
-    if (fs.existsSync(target)) {
+    if (lstatOrNull(target)) {
+        assertTransactionRegularFile(target);
         const backup = resolveWithin(backupRoot, targetRelative);
         fs.mkdirSync(path.dirname(backup), { recursive: true });
-        if (fs.existsSync(backup)) throw new Error(`A transaction backup already exists for ${targetRelative}.`);
+        if (lstatOrNull(backup)) throw new Error(`A transaction backup already exists for ${targetRelative}.`);
         const operation = { type: 'restore', target: targetRelative, backup: targetRelative, state: 'pending' };
         journal.operations.push(operation);
         validateRecoveryJournal(journal, gameRoot);
@@ -840,16 +856,21 @@ function restoreFallback(gamePath) {
         const target = resolveWithin(gameRoot, operation.target);
         if (operation.type === 'restore') {
             const backup = resolveWithin(backupRoot, operation.backup);
-            if (fs.existsSync(backup)) {
-                assertPatchFile(backup, `Transaction backup "${operation.backup}"`);
-                fs.mkdirSync(path.dirname(target), { recursive: true });
-                fs.rmSync(target, { force: true });
+            if (lstatOrNull(backup)) {
+                assertTransactionRegularFile(backup);
+                if (lstatOrNull(target)) {
+                    assertTransactionRegularFile(target);
+                    fs.unlinkSync(target);
+                }
+                safeJournalDirectory(path.dirname(target));
                 fs.renameSync(backup, target);
             } else if (operation.state !== 'pending') {
                 throw new Error(`Transaction backup is missing: ${operation.backup}`);
             }
-        } else {
-            fs.rmSync(target, { force: true });
+        } else if (lstatOrNull(target)) {
+            assertTransactionRegularFile(target);
+            safeJournalDirectory(path.dirname(target));
+            fs.unlinkSync(target);
         }
         journal.operations.pop();
         writeJournal(gameRoot, journal);

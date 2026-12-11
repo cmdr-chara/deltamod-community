@@ -448,6 +448,69 @@ describe('patch planning', () => {
         expect(fs.readFileSync(path.join(real, 'target.txt'), 'utf8')).toBe('original-linked');
     });
 
+    it('refuses to replace a symlinked target during recovery', () => {
+        if (process.platform === 'win32') return;
+        const data = fixture();
+        const target = path.join(data.game, 'data', 'target.txt');
+        const backupRoot = path.join(data.game, '.deltamod-community-patch-backups', '123-456');
+        const backup = path.join(backupRoot, 'data', 'target.txt');
+        fs.mkdirSync(path.dirname(backup), { recursive: true });
+        fs.writeFileSync(backup, 'original-backup');
+        fs.rmSync(target);
+        fs.symlinkSync(path.join(data.game, 'elsewhere.txt'), target);
+        fs.writeFileSync(
+            path.join(data.game, '.deltamod-community-patch-journal.json'),
+            JSON.stringify({
+                schemaVersion: 1,
+                transactionId: '123-456',
+                state: 'patched',
+                operations: [{ type: 'restore', target: 'data/target.txt', backup: 'data/target.txt', state: 'applied' }]
+            })
+        );
+
+        expect(() => restore(data.game)).toThrow(/journal is invalid/i);
+        expect(fs.lstatSync(target).isSymbolicLink()).toBe(true);
+        expect(fs.readFileSync(backup, 'utf8')).toBe('original-backup');
+    });
+
+    it('refuses to remove a hard-linked target during recovery', () => {
+        if (process.platform === 'win32') return;
+        const data = fixture();
+        const target = path.join(data.game, 'data', 'target.txt');
+        fs.linkSync(target, path.join(data.game, 'data', 'second-name.txt'));
+        fs.writeFileSync(
+            path.join(data.game, '.deltamod-community-patch-journal.json'),
+            JSON.stringify({
+                schemaVersion: 1,
+                transactionId: '123-456',
+                state: 'patched',
+                operations: [{ type: 'remove', target: 'data/target.txt', state: 'applied' }]
+            })
+        );
+
+        expect(() => restore(data.game)).toThrow(/journal is invalid/i);
+        expect(fs.existsSync(target)).toBe(true);
+    });
+
+    it('treats a broken linked backup as an invalid backup, not as missing', () => {
+        if (process.platform === 'win32') return;
+        const data = fixture();
+        const backupRoot = path.join(data.game, '.deltamod-community-patch-backups', '123-456');
+        const backup = path.join(backupRoot, 'data', 'target.txt');
+        fs.mkdirSync(path.dirname(backup), { recursive: true });
+        fs.symlinkSync(path.join(backupRoot, 'missing-target'), backup);
+        const journalPath = path.join(data.game, '.deltamod-community-patch-journal.json');
+        fs.writeFileSync(journalPath, JSON.stringify({
+            schemaVersion: 1,
+            transactionId: '123-456',
+            state: 'patched',
+            operations: [{ type: 'restore', target: 'data/target.txt', backup: 'data/target.txt', state: 'pending' }]
+        }));
+
+        expect(() => restore(data.game)).toThrow(/journal is invalid/i);
+        expect(fs.existsSync(journalPath)).toBe(true);
+    });
+
     it('rejects an applied restore whose backup parent is missing', () => {
         const data = fixture();
         const target = path.join(data.game, 'data', 'target.txt');
