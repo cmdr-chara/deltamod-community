@@ -62,6 +62,34 @@ fn platform_mapping_matches_node_contract() {
     assert!(mac.map_patch_target("../outside").is_err());
 }
 
+#[cfg(unix)]
+#[test]
+fn hardlinked_hash_cache_is_ignored() {
+    let root = tempfile::tempdir().unwrap();
+    let cache_path = root.path().join("hash.json");
+    atomic_json(
+        &cache_path,
+        &serde_json::json!({
+            "schemaVersion": 1,
+            "entries": {
+                "data.win": {
+                    "sha256": "0".repeat(64),
+                    "size": 4,
+                    "mtimeMs": 1,
+                    "signature": "sig"
+                }
+            }
+        }),
+    )
+    .unwrap();
+    assert_eq!(load_hash_cache(&cache_path).entries.len(), 1);
+
+    let shared = root.path().join("shared.json");
+    fs::rename(&cache_path, &shared).unwrap();
+    fs::hard_link(&shared, &cache_path).unwrap();
+    assert!(load_hash_cache(&cache_path).entries.is_empty());
+}
+
 #[test]
 fn hash_cache_and_progress_preserve_legacy_shape() {
     let root = tempfile::tempdir().unwrap();

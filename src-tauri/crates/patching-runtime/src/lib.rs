@@ -278,14 +278,16 @@ fn load_hash_cache(path: &Path) -> HashCache {
         schema_version: 1,
         entries: BTreeMap::new(),
     };
-    let Ok(metadata) = fs::symlink_metadata(path) else {
+    let Some(parent) = path.parent() else {
         return empty();
     };
-    if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() > 64 * 1024 * 1024
-    {
+    let Some(name) = path.file_name() else {
         return empty();
-    }
-    serde_json::from_slice::<HashCache>(&fs::read(path).unwrap_or_default())
+    };
+    let Ok(bytes) = read_relative_regular_file(parent, Path::new(name), 64 * 1024 * 1024) else {
+        return empty();
+    };
+    serde_json::from_slice::<HashCache>(&bytes)
         .ok()
         .filter(|cache| cache.schema_version == 1)
         .unwrap_or_else(empty)
