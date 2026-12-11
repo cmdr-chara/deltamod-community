@@ -46,6 +46,49 @@ describe('Community game hash cache', () => {
         expect(() => hashGameFile(data.game, '../outside', emptyCache())).toThrow(/traversal|escapes/i);
     });
 
+    it('rejects linked path components even when they stay inside the game root', () => {
+        const data = fixture();
+        const realDirectory = path.join(data.game, 'real');
+        fs.mkdirSync(realDirectory);
+        fs.writeFileSync(path.join(realDirectory, 'data.win'), 'game data');
+        try {
+            fs.symlinkSync(realDirectory, path.join(data.game, 'linked'), 'dir');
+        } catch {
+            return;
+        }
+
+        expect(() => hashGameFile(data.game, path.join('linked', 'data.win'), emptyCache()))
+            .toThrow(/cannot be hashed safely/i);
+    });
+
+    it('rejects hard-linked game files', () => {
+        const data = fixture();
+        fs.linkSync(path.join(data.game, 'data.win'), path.join(data.game, 'hardlinked.win'));
+        expect(() => hashGameFile(data.game, 'hardlinked.win', emptyCache()))
+            .toThrow(/cannot be hashed safely/i);
+    });
+
+    it('detects mutation while hashing instead of caching mixed bytes', () => {
+        const data = fixture();
+        const target = path.join(data.game, 'data.win');
+        const originalReadSync = fs.readSync;
+        let mutated = false;
+        fs.readSync = function readSyncAndMutate(fd, buffer, offset, length, position) {
+            const bytesRead = originalReadSync.call(fs, fd, buffer, offset, length, position);
+            if (!mutated) {
+                fs.appendFileSync(target, ' mutation');
+                mutated = true;
+            }
+            return bytesRead;
+        };
+        try {
+            expect(() => hashGameFile(data.game, 'data.win', emptyCache()))
+                .toThrow(/changed while it was being hashed/i);
+        } finally {
+            fs.readSync = originalReadSync;
+        }
+    });
+
     it('invalidates a cached hash when the file changes', async () => {
         const data = fixture();
         const cache = emptyCache();

@@ -27,16 +27,78 @@ function normalizedKey(relativePath) {
     return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
 }
 
-function hashGameFile(gameRoot, relativePath, cache) {
+function unsafeGameFile(relativePath, detail = 'cannot be hashed safely') {
+    const error = new Error(`Game file ${detail}: ${relativePath}`);
+    error.code = 'UNSAFE_GAME_HASH_SOURCE';
+    return error;
+}
+
+function metadataChanged(before, after) {
+    return before.size !== after.size
+        || before.mtimeMs !== after.mtimeMs
+        || before.dev !== after.dev
+        || before.ino !== after.ino;
+}
+
+function safeGameFileMetadata(gameRoot, relativePath) {
     const target = resolveWithin(gameRoot, String(relativePath), { mustExist: true });
-    const stats = fs.lstatSync(target);
-    if (!stats.isFile() || stats.isSymbolicLink() || stats.nlink > 1) {
-        const error = new Error(`Game file cannot be hashed safely: ${relativePath}`);
-        error.code = 'UNSAFE_GAME_HASH_SOURCE';
-        throw error;
+    const root = path.resolve(gameRoot);
+    const rootStats = fs.lstatSync(root);
+    if (!rootStats.isDirectory() || rootStats.isSymbolicLink()) {
+        throw unsafeGameFile(relativePath);
     }
 
-    const relative = path.relative(path.resolve(gameRoot), target);
+    const relative = path.relative(root, target);
+    const segments = relative.split(path.sep).filter(Boolean);
+    if (!segments.length) throw unsafeGameFile(relativePath);
+
+    let current = root;
+    let stats = null;
+    for (const [index, segment] of segments.entries()) {
+        current = path.join(current, segment);
+        stats = fs.lstatSync(current);
+        if (stats.isSymbolicLink()) throw unsafeGameFile(relativePath);
+        if (index + 1 < segments.length && !stats.isDirectory()) throw unsafeGameFile(relativePath);
+    }
+    if (!stats.isFile() || stats.nlink !== 1) throw unsafeGameFile(relativePath);
+    return { target, relative, stats };
+}
+
+function hashFileStable(target, relativePath) {
+    const pathBefore = fs.lstatSync(target);
+    const fd = fs.openSync(target, 'r');
+    try {
+        const openedBefore = fs.fstatSync(fd);
+        if (metadataChanged(pathBefore, openedBefore)) {
+            throw unsafeGameFile(relativePath, 'changed before it could be hashed');
+        }
+
+        const hasher = crypto.createHash('sha256');
+        const buffer = Buffer.allocUnsafe(64 * 1024);
+        for (;;) {
+            const bytesRead = fs.readSync(fd, buffer, 0, buffer.length, null);
+            if (bytesRead === 0) break;
+            hasher.update(buffer.subarray(0, bytesRead));
+        }
+
+        const openedAfter = fs.fstatSync(fd);
+        const pathAfter = fs.lstatSync(target);
+        if (metadataChanged(openedBefore, openedAfter)
+            || metadataChanged(openedAfter, pathAfter)
+            || pathAfter.nlink !== 1) {
+            throw unsafeGameFile(relativePath, 'changed while it was being hashed');
+        }
+        return {
+            signature: `${openedAfter.size}:${openedAfter.mtimeMs}`,
+            sha256: hasher.digest('hex')
+        };
+    } finally {
+        fs.closeSync(fd);
+    }
+}
+
+function hashGameFile(gameRoot, relativePath, cache) {
+    const { target, relative, stats } = safeGameFileMetadata(gameRoot, relativePath);
     const key = normalizedKey(relative);
     const signature = `${stats.size}:${stats.mtimeMs}`;
     const existing = cache.entries[key];
@@ -44,9 +106,9 @@ function hashGameFile(gameRoot, relativePath, cache) {
         return { sha256: existing.sha256, updated: false };
     }
 
-    const sha256 = crypto.createHash('sha256').update(fs.readFileSync(target)).digest('hex');
-    cache.entries[key] = { signature, sha256 };
-    return { sha256, updated: true };
+    const hashed = hashFileStable(target, String(relativePath));
+    cache.entries[key] = { signature: hashed.signature, sha256: hashed.sha256 };
+    return { sha256: hashed.sha256, updated: true };
 }
 
 function saveHashCache(cachePath, cache) {
