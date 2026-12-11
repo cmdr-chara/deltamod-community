@@ -1,4 +1,4 @@
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 
@@ -219,7 +219,10 @@ pub fn write_journal(path: &Path, journal: &Journal) -> Result<(), TransactionEr
     let temp = path.with_extension("json.tmp");
     let backup = journal_backup_path(path);
 
-    let mut file = File::create(&temp)?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)?;
     file.write_all(&bytes)?;
     file.flush()?;
     file.sync_all()?;
@@ -476,6 +479,26 @@ mod tests {
             .unwrap()
             .file_type()
             .is_symlink());
+    }
+
+    #[test]
+    fn preexisting_journal_temporary_is_not_overwritten() {
+        let root = tempfile::tempdir().unwrap();
+        let journal_path = root.path().join(".deltamod-community-patch-journal.json");
+        let temporary = journal_path.with_extension("json.tmp");
+        fs::write(&temporary, b"do not replace").unwrap();
+        let journal = Journal {
+            schema_version: 1,
+            transaction_id: "1-1".into(),
+            state: "patching".into(),
+            started_at: None,
+            completed_at: None,
+            operations: Vec::new(),
+        };
+
+        assert!(write_journal(&journal_path, &journal).is_err());
+        assert_eq!(fs::read(&temporary).unwrap(), b"do not replace");
+        assert!(!journal_path.exists());
     }
 
     #[cfg(unix)]

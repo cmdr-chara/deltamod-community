@@ -629,7 +629,7 @@ function writeJournalSync(filePath, journal) {
     const backup = `${filePath}.bak`;
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
 
-    let descriptor = fs.openSync(temporary, 'w', 0o600);
+    let descriptor = fs.openSync(temporary, 'wx', 0o600);
     try {
         fs.writeFileSync(descriptor, bytes, 'utf8');
         fs.fsyncSync(descriptor);

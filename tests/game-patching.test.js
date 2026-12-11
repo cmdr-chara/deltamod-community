@@ -698,6 +698,17 @@ describe('patch planning', () => {
         expect(fs.existsSync(path.join(data.game, '.deltamod-community-patch-journal.json'))).toBe(false);
     });
 
+    it('does not overwrite a preexisting journal temporary file', async () => {
+        const data = fixture();
+        fs.writeFileSync(path.join(data.mod, 'modding.xml'), '<root><patch type="override" patch="files/replacement.txt" to="new.txt"/></root>');
+        const temporary = path.join(data.game, '.deltamod-community-patch-journal.json.tmp');
+        fs.writeFileSync(temporary, 'do not replace');
+
+        await expect(startGamePatch(data.game, data.mods, ['example-id'], null, null, {})).rejects.toThrow(/EEXIST|already exists/i);
+        expect(fs.readFileSync(temporary, 'utf8')).toBe('do not replace');
+        expect(fs.existsSync(path.join(data.game, 'new.txt'))).toBe(false);
+    });
+
     it('rejects a linked primary journal instead of treating recovery as absent', () => {
         const data = fixture();
         fs.symlinkSync(path.join(data.root, 'missing-journal'), path.join(data.game, '.deltamod-community-patch-journal.json'));
