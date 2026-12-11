@@ -16,6 +16,26 @@ afterEach(() => {
 });
 
 describe('AtomicStore', () => {
+    it('preserves hash markers inside JSON strings', () => {
+        const root = fs.mkdtempSync(path.join(os.tmpdir(), 'deltamod-store-test-'));
+        temporaryDirectories.push(root);
+        const file = path.join(root, 'store.json');
+        fs.writeFileSync(file, JSON.stringify({ note: 'keep ## inside strings' }));
+
+        expect(readJsonSync(file)).toEqual({ note: 'keep ## inside strings' });
+    });
+
+    it('accepts legacy suffixes only after a complete JSON value', () => {
+        const root = fs.mkdtempSync(path.join(os.tmpdir(), 'deltamod-store-test-'));
+        temporaryDirectories.push(root);
+        const file = path.join(root, 'store.json');
+        fs.writeFileSync(file, '{"version":1} ## legacy suffix');
+        expect(readJsonSync(file)).toEqual({ version: 1 });
+
+        fs.writeFileSync(file, '{"version":1} unexpected');
+        expect(() => readJsonSync(file)).toThrow();
+    });
+
     it('writes valid JSON and preserves a backup', () => {
         const root = fs.mkdtempSync(path.join(os.tmpdir(), 'deltamod-store-test-'));
         temporaryDirectories.push(root);

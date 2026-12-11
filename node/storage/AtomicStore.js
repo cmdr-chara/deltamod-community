@@ -45,9 +45,59 @@ function writeJsonAtomicSync(filePath, value, options = {}) {
     return writeFileAtomicSync(filePath, serialized, options);
 }
 
+function firstJsonValueEnd(text) {
+    let index = 0;
+    while (index < text.length && /\s/.test(text[index])) index += 1;
+    if (index >= text.length) throw new SyntaxError('JSON store is empty.');
+
+    if (text[index] === '"') {
+        index += 1;
+        while (index < text.length) {
+            if (text[index] === '\\') index += 2;
+            else if (text[index] === '"') return index + 1;
+            else index += 1;
+        }
+        throw new SyntaxError('JSON string is unterminated.');
+    }
+
+    if (text[index] === '{' || text[index] === '[') {
+        let depth = 0;
+        let inString = false;
+        for (; index < text.length; index += 1) {
+            const character = text[index];
+            if (inString) {
+                if (character === '\\') index += 1;
+                else if (character === '"') inString = false;
+                continue;
+            }
+            if (character === '"') inString = true;
+            else if (character === '{' || character === '[') depth += 1;
+            else if (character === '}' || character === ']') {
+                depth -= 1;
+                if (depth === 0) return index + 1;
+                if (depth < 0) break;
+            }
+        }
+        throw new SyntaxError('JSON value is unterminated.');
+    }
+
+    const primitiveEnd = text.slice(index).search(/[\s,}\]#]/);
+    return primitiveEnd === -1 ? text.length : index + primitiveEnd;
+}
+
+function parseLegacyJson(text) {
+    const end = firstJsonValueEnd(text);
+    const value = JSON.parse(text.slice(0, end));
+    const suffix = text.slice(end).trimStart();
+    if (suffix && !suffix.startsWith('##')) {
+        throw new SyntaxError('JSON store contains unexpected trailing data.');
+    }
+    return value;
+}
+
 function readJsonSync(filePath, fallback = null) {
     try {
-        return JSON.parse(fs.readFileSync(filePath, 'utf8').split('##')[0]);
+        return parseLegacyJson(fs.readFileSync(filePath, 'utf8'));
     } catch (error) {
         if (arguments.length >= 2) return fallback;
         error.code = error.code || 'INVALID_JSON_STORE';
