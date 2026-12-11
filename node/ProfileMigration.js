@@ -59,8 +59,7 @@ function listAllowedRoots(profileRoot) {
 
 function readProfileStore(storePath, fallback = {}) {
     try {
-        const raw = fs.readFileSync(storePath, 'utf8');
-        return JSON.parse(raw.split('##')[0]);
+        return readJsonSync(storePath);
     } catch {
         return fallback;
     }

@@ -91,12 +91,18 @@ describe('profile discovery', () => {
         const summary = await inspectProfile(source, { destinationRoot: destination });
         expect(summary).toMatchObject({ version: '1.7.0', adapter: 'official-1.7' });
 
+        const sourceStorePath = path.join(source, 'deltamod_system-0', 'store.json');
+        const sourceStore = JSON.parse(fs.readFileSync(sourceStorePath, 'utf8').replace(/##legacy-integrity-hash$/, ''));
+        sourceStore.note = 'keep ## inside strings';
+        fs.writeFileSync(sourceStorePath, `${JSON.stringify(sourceStore)}##legacy-integrity-hash`);
+
         await importProfile({ sourceRoot: source, destinationRoot: destination });
         const imported = JSON.parse(fs.readFileSync(
             path.join(destination, 'deltamod_system-0', 'store.json'),
             'utf8'
         ));
         expect(imported.enabledMods).toEqual(['example']);
+        expect(imported.note).toBe('keep ## inside strings');
         expect(imported.gamePath).toBe(path.join(destination, 'deltamod_system-0', 'deltaruneInstall'));
     });
 });
