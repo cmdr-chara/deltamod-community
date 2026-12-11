@@ -202,6 +202,40 @@ describe('profile inspection and import', () => {
         )).toBe('community-image');
     });
 
+    it('fails closed instead of overwriting a racing renamed mod file', async () => {
+        const appData = makeDirectory('deltamod-copy-race');
+        const source = createOfficialProfile(appData);
+        const destination = path.join(appData, 'Deltamod Community');
+        fs.writeFileSync(path.join(source, 'pkg.db', 'loose.txt'), 'official loose metadata');
+        const destinationPackage = path.join(destination, 'pkg.db');
+        fs.mkdirSync(destinationPackage, { recursive: true });
+        fs.writeFileSync(path.join(destinationPackage, 'loose.txt'), 'community loose metadata');
+        const stamp = '2026-01-02T03-04-05-006Z';
+        const collision = path.join(destinationPackage, `loose-from-deltamod-${stamp}.txt`);
+        fs.writeFileSync(collision, 'pre-existing destination');
+
+        const RealDate = Date;
+        const fixed = new RealDate('2026-01-02T03:04:05.006Z');
+        class FixedDate extends RealDate {
+            constructor(...args) {
+                super(...(args.length > 0 ? args : [fixed]));
+            }
+            static now() {
+                return fixed.getTime();
+            }
+        }
+        global.Date = FixedDate;
+        try {
+            await expect(importProfile({ sourceRoot: source, destinationRoot: destination }))
+                .rejects.toMatchObject({ code: 'COPY_FAILED' });
+        } finally {
+            global.Date = RealDate;
+        }
+
+        expect(fs.readFileSync(collision, 'utf8')).toBe('pre-existing destination');
+        expect(fs.readFileSync(path.join(destinationPackage, 'loose.txt'), 'utf8')).toBe('community loose metadata');
+    });
+
     it('rolls back Community files when cancelled', async () => {
         const appData = makeDirectory('deltamod-cancel');
         const source = createOfficialProfile(appData);

@@ -217,7 +217,7 @@ async function copyFileWithRetries(source, destination, options) {
         checkCancelled(options.signal);
         try {
             await fs.promises.mkdir(path.dirname(destination), { recursive: true });
-            await fs.promises.copyFile(source, destination);
+            await fs.promises.copyFile(source, destination, fs.constants.COPYFILE_EXCL);
             return;
         } catch (error) {
             lastError = error;
@@ -400,7 +400,7 @@ async function mergeDirectory(source, destination, context, relativeBase = '') {
             destinationPath = fs.existsSync(destinationPath)
                 ? path.join(destination, datedName(entry.name, 'from-deltamod'))
                 : destinationPath;
-            await fs.promises.writeFile(destinationPath, migrated, { mode: 0o600 });
+            await fs.promises.writeFile(destinationPath, migrated, { mode: 0o600, flag: 'wx' });
             context.createdPaths.push(destinationPath);
             continue;
         }
