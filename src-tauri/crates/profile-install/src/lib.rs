@@ -643,14 +643,9 @@ impl Runtime {
             return Err(RuntimeError::Domain("invalid game root".into()));
         }
         let journal_path = game_root.join(".deltamod-community-patch-journal.json");
-        match fs::symlink_metadata(&journal_path) {
-            Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {}
-            Ok(_) => return Err(RuntimeError::Domain("invalid patch journal".into())),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-            Err(error) => return Err(error.into()),
-        }
-        let mut journal: patch_transaction::Journal =
-            serde_json::from_slice(&fs::read(&journal_path)?)?;
+        let Some(mut journal) = patch_transaction::load_journal(&journal_path)? else {
+            return Ok(false);
+        };
         patch_transaction::restore(&game_root, &journal_path, &mut journal)?;
         Ok(true)
     }

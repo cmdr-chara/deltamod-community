@@ -64,6 +64,45 @@ impl CopyBackend for BeforeCommitCopy {
 }
 
 #[test]
+fn patch_recovery_restores_from_a_backup_only_journal() {
+    let d = tempdir().unwrap();
+    let runtime = Runtime::open(d.path()).unwrap();
+    let game = d.path().join("game");
+    fs::create_dir(&game).unwrap();
+    let backup = game
+        .join(".deltamod-community-patch-backups")
+        .join("1-1")
+        .join("data.win");
+    fs::create_dir_all(backup.parent().unwrap()).unwrap();
+    fs::write(&backup, b"original").unwrap();
+    let journal = patch_transaction::Journal {
+        schema_version: 1,
+        transaction_id: "1-1".into(),
+        state: "patched".into(),
+        started_at: None,
+        completed_at: None,
+        operations: vec![patch_transaction::Operation {
+            kind: "restore".into(),
+            target: "data.win".into(),
+            backup: Some("data.win".into()),
+            state: "applied".into(),
+        }],
+    };
+    let bytes = serde_json::to_vec(&journal).unwrap();
+    fs::write(
+        game.join(".deltamod-community-patch-journal.json.bak"),
+        bytes,
+    )
+    .unwrap();
+
+    assert!(runtime.restore_patch_transaction(&game).unwrap());
+    assert_eq!(fs::read(game.join("data.win")).unwrap(), b"original");
+    assert!(!game
+        .join(".deltamod-community-patch-journal.json.bak")
+        .exists());
+}
+
+#[test]
 fn linked_delete_never_deletes_external_source() {
     let d = tempdir().unwrap();
     let source = d.path().join("source");
