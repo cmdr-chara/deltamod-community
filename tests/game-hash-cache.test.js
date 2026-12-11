@@ -56,6 +56,10 @@ describe('Community game hash cache', () => {
         expect(loadHashCache(data.cachePath)).toEqual(emptyCache());
         fs.rmSync(data.cachePath);
 
+        fs.linkSync(outside, data.cachePath);
+        expect(loadHashCache(data.cachePath)).toEqual(emptyCache());
+        fs.rmSync(data.cachePath);
+
         const oversized = path.join(data.root, 'oversized-cache.json');
         fs.writeFileSync(oversized, Buffer.alloc(64 * 1024 * 1024 + 1, 32));
         expect(loadHashCache(oversized)).toEqual(emptyCache());

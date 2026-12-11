@@ -19,7 +19,8 @@ function cacheMetadataChanged(before, after) {
     return before.size !== after.size
         || before.mtimeMs !== after.mtimeMs
         || before.dev !== after.dev
-        || before.ino !== after.ino;
+        || before.ino !== after.ino
+        || before.nlink !== after.nlink;
 }
 
 function readHashCacheText(cachePath) {
@@ -29,7 +30,8 @@ function readHashCacheText(cachePath) {
     } catch {
         return null;
     }
-    if (!before.isFile() || before.isSymbolicLink() || before.size > MAX_HASH_CACHE_BYTES) {
+    if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1
+        || before.size > MAX_HASH_CACHE_BYTES) {
         return null;
     }
 
@@ -41,7 +43,8 @@ function readHashCacheText(cachePath) {
     }
     try {
         const openedBefore = fs.fstatSync(descriptor);
-        if (!openedBefore.isFile() || cacheMetadataChanged(before, openedBefore)) return null;
+        if (!openedBefore.isFile() || openedBefore.nlink !== 1
+            || cacheMetadataChanged(before, openedBefore)) return null;
         const size = openedBefore.size;
         const buffer = Buffer.allocUnsafe(Math.max(1, size));
         let bytesReadTotal = 0;
