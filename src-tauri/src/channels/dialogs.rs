@@ -265,7 +265,14 @@ fn read_asset(request: &DialogRequest, path: &Path) -> Result<(String, Vec<u8>),
         .and_then(|value| value.to_str())
         .ok_or_else(error::internal)?
         .to_ascii_lowercase();
-    let bytes = fs::read(path).map_err(|_| error::internal())?;
+    let parent = path.parent().ok_or_else(error::internal)?;
+    let file_name = path.file_name().ok_or_else(error::internal)?;
+    let bytes = deltamod_tools_runtime::read_relative_regular_file(
+        parent,
+        Path::new(file_name),
+        MAX_THEME_ASSET_BYTES,
+    )
+    .map_err(|_| error::internal())?;
     Ok((extension, bytes))
 }
 
@@ -460,7 +467,7 @@ pub fn dispatch<D: DialogBackend + ChoiceBackend>(
 
 #[cfg(test)]
 mod tests {
-    use super::{html_alert, valid_game_folder};
+    use super::{html_alert, read_asset, valid_game_folder};
     use deltamod_tauri_os_adapters::{AdapterError, ChoiceBackend};
     use serde_json::{json, Value};
 
@@ -504,6 +511,30 @@ mod tests {
         std::fs::write(&shared, r#"{"platforms":{}}"#).unwrap();
         std::fs::hard_link(&shared, resources.join("games/test.game.json")).unwrap();
         assert!(!valid_game_folder(&resources, &selected, "test.game"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn theme_asset_reads_reject_hardlinked_selections() {
+        let root = std::env::temp_dir().join(format!(
+            "deltamod-theme-asset-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let request = deltamod_tauri_os_adapters::DialogRequest::file("Choose")
+            .filter(deltamod_tauri_os_adapters::DialogFilter::new("Images", ["png"]).unwrap());
+        let shared = root.join("shared.png");
+        let linked = root.join("linked.png");
+        std::fs::write(&shared, b"\x89PNG\r\n\x1a\n").unwrap();
+        std::fs::hard_link(&shared, &linked).unwrap();
+        assert!(read_asset(&request, &linked).is_err());
+        std::fs::remove_file(&linked).unwrap();
+        std::fs::write(&linked, b"\x89PNG\r\n\x1a\n").unwrap();
+        assert!(read_asset(&request, &linked).is_ok());
         let _ = std::fs::remove_dir_all(root);
     }
 
