@@ -283,6 +283,32 @@ describe('patch planning', () => {
         expect(invocation.options.shell).toBe(false);
     });
 
+    it('terminates G3MTool when aggregate diagnostics overflow', async () => {
+        const data = fixture();
+        fs.writeFileSync(path.join(data.mod, 'modding.xml'), '<root><patch type="xdelta" patch="files/replacement.txt" to="data/target.txt"/></root>');
+        let child;
+        const terminateProcessTree = vi.fn();
+        const spawnImpl = () => {
+            child = new EventEmitter();
+            child.stdout = new EventEmitter();
+            child.stderr = new EventEmitter();
+            child.kill = vi.fn();
+            queueMicrotask(() => child.stderr.emit('data', Buffer.alloc(129, 'x')));
+            return child;
+        };
+
+        const result = await startGamePatch(data.game, data.mods, ['example-id'], null, null, {
+            patcherPath: process.execPath,
+            spawnImpl,
+            terminateProcessTree,
+            maxOutputBytes: 128
+        });
+
+        expect(result.patched).toBe(false);
+        expect(result.log).toMatch(/exceeded the aggregate stdout\/stderr limit of 128 bytes/i);
+        expect(terminateProcessTree).toHaveBeenCalledWith(child);
+    });
+
     it('leaves the game unchanged when a CSX script fails', async () => {
         const data = fixture();
         const gameData = path.join(data.game, 'data.win');
@@ -373,6 +399,37 @@ describe('patch planning', () => {
         expect(result.patched).toBe(false);
         expect(result.log).toMatch(/not packaged for darwin-arm64/i);
         expect(fs.readFileSync(gameData, 'utf8')).toBe('FORM-original');
+    });
+
+    it('terminates UndertaleModCli when aggregate diagnostics overflow', async () => {
+        const data = fixture();
+        const gameData = path.join(data.game, 'data.win');
+        fs.writeFileSync(gameData, 'FORM-original');
+        fs.writeFileSync(path.join(data.mod, 'files', 'patch.csx'), 'script');
+        fs.writeFileSync(path.join(data.mod, 'modding.xml'), '<root><patch type="csx" patch="files/patch.csx" to="data.win"/></root>');
+        let child;
+        const terminateProcessTree = vi.fn();
+        const spawnImpl = () => {
+            child = new EventEmitter();
+            child.stdout = new EventEmitter();
+            child.stderr = new EventEmitter();
+            child.kill = vi.fn();
+            queueMicrotask(() => child.stderr.emit('data', Buffer.alloc(129, 'x')));
+            return child;
+        };
+
+        const result = await startGamePatch(data.game, data.mods, ['example-id'], null, null, {
+            platform: 'win32',
+            arch: 'x64',
+            undertaleModCliPath: process.execPath,
+            spawnImpl,
+            terminateProcessTree,
+            maxOutputBytes: 128
+        });
+
+        expect(result.patched).toBe(false);
+        expect(result.log).toMatch(/exceeded the aggregate stdout\/stderr limit of 128 bytes/i);
+        expect(terminateProcessTree).toHaveBeenCalledWith(child);
     });
 
     it('leaves the game unchanged when UndertaleModCli times out', async () => {

@@ -28,6 +28,7 @@ const MAX_TRANSACTION_STRING_BYTES = 32_768;
 const MAX_SCRIPT_RESOURCE_ENTRIES = 50_000;
 const MAX_SCRIPT_RESOURCE_DEPTH = 32;
 const MAX_SCRIPT_RESOURCE_PATH_BYTES = 32_768;
+const MAX_TOOL_OUTPUT_BYTES = 1024 * 1024;
 const JOURNAL_KEYS = new Set(['schemaVersion', 'transactionId', 'state', 'startedAt', 'completedAt', 'operations']);
 const JOURNAL_OPERATION_KEYS = new Set(['type', 'target', 'backup', 'state']);
 const UNDERTALE_MOD_CLI_LAYOUTS = Object.freeze({
@@ -564,6 +565,32 @@ function backupTargetFallback(target, journal, gamePath) {
     writeJournal(gamePath, journal);
 }
 
+function toolOutputLimit(options) {
+    const limit = options.maxOutputBytes ?? MAX_TOOL_OUTPUT_BYTES;
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_TOOL_OUTPUT_BYTES) {
+        throw new Error('Tool output limit is invalid.');
+    }
+    return limit;
+}
+
+function createToolOutputCapture(limit) {
+    return {
+        bytes: 0,
+        text: '',
+        append(data) {
+            const buffer = Buffer.isBuffer(data) ? data : Buffer.from(data.toString());
+            const before = this.bytes;
+            this.bytes += buffer.length;
+            const visible = buffer.subarray(0, Math.max(0, limit - before)).toString();
+            this.text = `${this.text}${visible}`.slice(-limit);
+            return visible;
+        },
+        overflowed() {
+            return this.bytes > limit;
+        }
+    };
+}
+
 async function g3mtool(callback, args, gamePath, options = {}) {
     const patcherPath = options.patcherPath || patcherPathFor();
     console.log('Running G3MTool with args:', args.join(' '));
@@ -577,7 +604,6 @@ async function g3mtool(callback, args, gamePath, options = {}) {
             env: childEnvironment()
         });
         activePatchers.add(child);
-        let output = '';
         let settled = false;
         const timeout = setTimeout(() => {
             if (!settled) {
@@ -596,22 +622,27 @@ async function g3mtool(callback, args, gamePath, options = {}) {
             action();
         };
 
-        child.stdout.on('data', data => {
-            output += data.toString();
-            callback(`[G3MTOOL] ${data}`);
-        });
-        child.stderr.on('data', data => {
-            output += data.toString();
-            callback(`[G3MTOOL/STDERR] ${data}`);
-        });
+        const outputLimit = toolOutputLimit(options);
+        const capture = createToolOutputCapture(outputLimit);
+        const appendOutput = (data, prefix) => {
+            if (settled) return;
+            const visible = capture.append(data);
+            if (visible) callback(`${prefix}${visible}`);
+            if (capture.overflowed()) {
+                (options.terminateProcessTree || terminateProcessTree)(child);
+                finish(() => reject(new Error(`G3MTool exceeded the aggregate stdout/stderr limit of ${outputLimit} bytes.`)));
+            }
+        };
+        child.stdout.on('data', data => appendOutput(data, '[G3MTOOL] '));
+        child.stderr.on('data', data => appendOutput(data, '[G3MTOOL/STDERR] '));
         child.on('error', error => finish(() => reject(new Error(`Could not start G3MTool: ${error.message}`))));
         child.on('close', code => finish(() => {
             if (code === 0) {
                 resolve();
-            } else if (output.includes('normally this indicates that the source file is incorrect')) {
+            } else if (capture.text.includes('normally this indicates that the source file is incorrect')) {
                 reject(new Error('An xdelta patch was applied to an incompatible source file.'));
             } else {
-                reject(new Error(`G3MTool exited with code ${code}.\n${output}`));
+                reject(new Error(`G3MTool exited with code ${code}.\n${capture.text}`));
             }
         }));
     });
@@ -712,12 +743,17 @@ async function runUndertaleModScripts(group, stagingRoot, log, options = {}) {
             env: childEnvironment()
         });
         activePatchers.add(child);
-        let outputLog = '';
         let settled = false;
+        const outputLimit = toolOutputLimit(options);
+        const capture = createToolOutputCapture(outputLimit);
         const append = (prefix, data) => {
-            const text = data.toString();
-            outputLog = `${outputLog}${text}`.slice(-1024 * 1024);
-            log(`${prefix}${text}`);
+            if (settled) return;
+            const visible = capture.append(data);
+            if (visible) log(`${prefix}${visible}`);
+            if (capture.overflowed()) {
+                (options.terminateProcessTree || terminateProcessTree)(child);
+                finish(() => reject(new Error(`UndertaleModCli exceeded the aggregate stdout/stderr limit of ${outputLimit} bytes.`)));
+            }
         };
         const finish = action => {
             if (settled) return;
@@ -736,7 +772,7 @@ async function runUndertaleModScripts(group, stagingRoot, log, options = {}) {
         child.on('error', error => finish(() => reject(new Error(`Could not start UndertaleModCli: ${error.message}`))));
         child.on('exit', code => finish(() => {
             if (code === 0) resolve();
-            else reject(new Error(`UndertaleModCli exited with code ${code}.\n${outputLog}`));
+            else reject(new Error(`UndertaleModCli exited with code ${code}.\n${capture.text}`));
         }));
     });
 
