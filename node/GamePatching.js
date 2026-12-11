@@ -565,15 +565,16 @@ function backupTargetFallback(target, journal, gamePath) {
 }
 
 async function g3mtool(callback, args, gamePath, options = {}) {
-    const patcherPath = patcherPathFor();
+    const patcherPath = options.patcherPath || patcherPathFor();
     console.log('Running G3MTool with args:', args.join(' '));
     return new Promise((resolve, reject) => {
-        const child = spawn(patcherPath, args, {
+        const child = (options.spawnImpl || spawn)(patcherPath, args, {
             stdio: ['ignore', 'pipe', 'pipe'],
             cwd: gamePath,
             windowsHide: true,
             shell: false,
-            detached: process.platform !== 'win32'
+            detached: process.platform !== 'win32',
+            env: childEnvironment()
         });
         activePatchers.add(child);
         let output = '';

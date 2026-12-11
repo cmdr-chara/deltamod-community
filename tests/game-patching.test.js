@@ -250,6 +250,35 @@ describe('patch planning', () => {
         expect(fs.readFileSync(gameData, 'utf8')).toBe('FORM-original');
     });
 
+    it('runs G3MTool with a scrubbed environment', async () => {
+        const data = fixture();
+        fs.writeFileSync(path.join(data.mod, 'modding.xml'), '<root><patch type="xdelta" patch="files/replacement.txt" to="data/target.txt"/></root>');
+        let invocation;
+        const spawnImpl = (command, args, options) => {
+            invocation = { command, args, options };
+            const child = new EventEmitter();
+            child.stdout = new EventEmitter();
+            child.stderr = new EventEmitter();
+            child.kill = vi.fn();
+            queueMicrotask(() => child.emit('close', 0));
+            return child;
+        };
+        process.env.NEXUS_API_KEY = 'test-secret';
+        try {
+            const result = await startGamePatch(data.game, data.mods, ['example-id'], null, null, {
+                patcherPath: process.execPath,
+                spawnImpl
+            });
+            expect(result.patched).toBe(true);
+        } finally {
+            delete process.env.NEXUS_API_KEY;
+        }
+
+        expect(invocation.command).toBe(process.execPath);
+        expect(invocation.options.env).not.toHaveProperty('NEXUS_API_KEY');
+        expect(invocation.options.shell).toBe(false);
+    });
+
     it('leaves the game unchanged when a CSX script fails', async () => {
         const data = fixture();
         const gameData = path.join(data.game, 'data.win');
