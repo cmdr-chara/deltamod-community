@@ -306,11 +306,11 @@ impl Runtime {
             .packaged_path(&self.tools_root, &self.platform_name, &self.arch)
             .map_err(|error| Error::Tool(error.to_string()))?;
         #[cfg(test)]
-        let expected_sha256 = None;
+        return deltamod_tools_runtime::verify_tool(&path, kind, None)
+            .map_err(|error| Error::Tool(error.to_string()));
         #[cfg(not(test))]
-        let expected_sha256 =
-            deltamod_tools_runtime::pinned_release_sha256(kind, &self.platform_name, &self.arch);
-        verify_tool(&path, kind, expected_sha256).map_err(|error| Error::Tool(error.to_string()))
+        deltamod_tools_runtime::verify_packaged_tool(&path, kind, &self.platform_name, &self.arch)
+            .map_err(|error| Error::Tool(error.to_string()))
     }
 
     pub(super) fn stage_scripts(

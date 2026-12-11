@@ -57,6 +57,8 @@ pub enum RuntimeError {
     OutputOverflow { kind: &'static str, limit: usize },
     #[error("{kind} executable is not pinned to a stable identity and SHA-256 digest")]
     UnpinnedExecutable { kind: &'static str },
+    #[error("{kind} installation tree failed pinned release verification: {detail}")]
+    InvalidToolTree { kind: &'static str, detail: String },
     #[error("{kind} executable changed while it was being launched")]
     ExecutableChanged { kind: &'static str },
     #[error("{kind} failed to start: {source}")]
@@ -231,6 +233,179 @@ pub fn pinned_release_sha256(kind: ToolKind, platform: &str, arch: &str) -> Opti
         }
         _ => None,
     }
+}
+
+#[derive(Clone, Copy)]
+struct PinnedToolTree {
+    file_count: usize,
+    sha256: &'static str,
+    package_file_count: usize,
+    package_sha256: &'static str,
+}
+
+fn pinned_undertale_mod_cli_tree(platform: &str, arch: &str) -> Option<PinnedToolTree> {
+    match (platform, arch) {
+        ("win32", "x64") => Some(PinnedToolTree {
+            file_count: 359,
+            sha256: "f63cb318bb9d006739627343dfc4b4cce3b9560413d3aa4483dcec667196cbab",
+            package_file_count: 358,
+            package_sha256: "43bc26663d790269ceb2cb3c81bdea67f4b74362d9531826802e5094126374e2",
+        }),
+        ("linux", "x64") => Some(PinnedToolTree {
+            file_count: 359,
+            sha256: "a15bf070f3abee36f674bed0b4a3403dbf1df010da2571429a04e47cc538cbf2",
+            package_file_count: 358,
+            package_sha256: "d3fa0d5a259b4ea39029171e4c41f1ea540742f4ded3f93d477b5b1afca6bad4",
+        }),
+        ("darwin", "x64") => Some(PinnedToolTree {
+            file_count: 379,
+            sha256: "e77c8af8cca9f12c43b85185c38b92b06c94976a18516af597a071aea8858adf",
+            package_file_count: 378,
+            package_sha256: "3070e37536080fb3115d4da536f05c0a2414e05a4aadf3a116fbaffead7ac421",
+        }),
+        _ => None,
+    }
+}
+
+fn tool_tree_error(kind: ToolKind, detail: impl Into<String>) -> RuntimeError {
+    RuntimeError::InvalidToolTree {
+        kind: kind.name(),
+        detail: detail.into(),
+    }
+}
+
+fn hash_tool_tree(root: &Path) -> Result<(usize, String), RuntimeError> {
+    const MAX_FILES: usize = 1_000;
+    const MAX_DEPTH: usize = 8;
+    const MAX_FILE_BYTES: u64 = 128 * 1024 * 1024;
+
+    fn visit(
+        root: &Path,
+        current: &Path,
+        relative: &Path,
+        depth: usize,
+        entries: &mut Vec<String>,
+    ) -> Result<(), RuntimeError> {
+        if depth > MAX_DEPTH {
+            return Err(tool_tree_error(
+                ToolKind::UndertaleModCli,
+                "installation nesting exceeds the supported limit",
+            ));
+        }
+        let mut children = fs::read_dir(current)
+            .map_err(|error| tool_tree_error(ToolKind::UndertaleModCli, error.to_string()))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| tool_tree_error(ToolKind::UndertaleModCli, error.to_string()))?;
+        children.sort_by_key(|entry| entry.file_name());
+        for child in children {
+            let name = child.file_name();
+            let name = name.to_str().ok_or_else(|| {
+                tool_tree_error(ToolKind::UndertaleModCli, "non-Unicode entry name")
+            })?;
+            let child_relative = if relative.as_os_str().is_empty() {
+                PathBuf::from(name)
+            } else {
+                relative.join(name)
+            };
+            let metadata = child
+                .metadata()
+                .map_err(|error| tool_tree_error(ToolKind::UndertaleModCli, error.to_string()))?;
+            if metadata.file_type().is_symlink() {
+                return Err(tool_tree_error(
+                    ToolKind::UndertaleModCli,
+                    format!("linked entry is forbidden: {name}"),
+                ));
+            }
+            if metadata.is_dir() {
+                visit(root, &child.path(), &child_relative, depth + 1, entries)?;
+            } else if metadata.is_file() {
+                if entries.len() >= MAX_FILES {
+                    return Err(tool_tree_error(
+                        ToolKind::UndertaleModCli,
+                        "installation file count exceeds the supported limit",
+                    ));
+                }
+                let posix_relative = child_relative
+                    .components()
+                    .map(|component| {
+                        component
+                            .as_os_str()
+                            .to_str()
+                            .ok_or_else(|| {
+                                tool_tree_error(ToolKind::UndertaleModCli, "non-Unicode entry name")
+                            })
+                            .map(str::to_owned)
+                    })
+                    .collect::<Result<Vec<_>, _>>()?
+                    .join("/");
+                let inspected =
+                    inspect_relative_regular_file(root, &child_relative, MAX_FILE_BYTES).map_err(
+                        |error| {
+                            tool_tree_error(
+                                ToolKind::UndertaleModCli,
+                                format!("{posix_relative}: {error}"),
+                            )
+                        },
+                    )?;
+                entries.push(format!(
+                    "{posix_relative}\0{}\0{}\n",
+                    inspected.size(),
+                    inspected.sha256()
+                ));
+            } else {
+                return Err(tool_tree_error(
+                    ToolKind::UndertaleModCli,
+                    format!("unsupported entry type: {name}"),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    let root_metadata = fs::symlink_metadata(root)
+        .map_err(|error| tool_tree_error(ToolKind::UndertaleModCli, error.to_string()))?;
+    if !root_metadata.is_dir() || root_metadata.file_type().is_symlink() {
+        return Err(tool_tree_error(
+            ToolKind::UndertaleModCli,
+            "installation root is not a non-linked directory",
+        ));
+    }
+    let mut entries = Vec::new();
+    visit(root, root, Path::new(""), 0, &mut entries)?;
+    let file_count = entries.len();
+    let mut hash = Sha256::new();
+    hash.update(entries.concat().as_bytes());
+    Ok((file_count, hex::encode(hash.finalize())))
+}
+
+/// Verify an executable against its pinned release digest and, for multi-file
+/// tools, the complete side-by-side installation tree.
+pub fn verify_packaged_tool(
+    path: &Path,
+    kind: ToolKind,
+    platform: &str,
+    arch: &str,
+) -> Result<ToolPath, RuntimeError> {
+    let tool = verify_tool(path, kind, pinned_release_sha256(kind, platform, arch))?;
+    if kind == ToolKind::UndertaleModCli {
+        let pinned = pinned_undertale_mod_cli_tree(platform, arch)
+            .ok_or_else(|| tool_tree_error(kind, "unsupported installation tree target"))?;
+        let root = tool
+            .path
+            .parent()
+            .ok_or_else(|| tool_tree_error(kind, "installation root is unavailable"))?;
+        let (file_count, sha256) = hash_tool_tree(root)?;
+        let matches_full = file_count == pinned.file_count && sha256 == pinned.sha256;
+        let matches_package =
+            file_count == pinned.package_file_count && sha256 == pinned.package_sha256;
+        if !matches_full && !matches_package {
+            return Err(tool_tree_error(
+                kind,
+                format!("tree digest/count mismatch ({file_count}, {sha256})"),
+            ));
+        }
+    }
+    Ok(tool)
 }
 
 pub fn verify_tool(
@@ -1126,8 +1301,43 @@ mod tests {
         for (platform, arch) in [("win32", "x64"), ("linux", "x64"), ("darwin", "x64")] {
             let digest = pinned_release_sha256(ToolKind::UndertaleModCli, platform, arch).unwrap();
             assert!(utmt.contains(digest));
+            let tree = pinned_undertale_mod_cli_tree(platform, arch).unwrap();
+            assert!(utmt.contains(tree.sha256));
+            assert!(utmt.contains(tree.package_sha256));
         }
         assert!(pinned_release_sha256(ToolKind::UndertaleModCli, "darwin", "arm64").is_none());
+    }
+
+    #[test]
+    fn linux_undertale_mod_cli_tree_matches_the_pinned_release() {
+        if (std::env::consts::OS, std::env::consts::ARCH) != ("linux", "x86_64") {
+            return;
+        }
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let executable = root.join("tools/undertale-mod-tool/linux-x64/UndertaleModCli");
+        if !executable.exists() {
+            return;
+        }
+        verify_packaged_tool(&executable, ToolKind::UndertaleModCli, "linux", "x64").unwrap();
+    }
+
+    #[test]
+    fn incomplete_undertale_mod_cli_tree_is_rejected_after_executable_verification() {
+        if (std::env::consts::OS, std::env::consts::ARCH) != ("linux", "x86_64") {
+            return;
+        }
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let executable = root.join("tools/undertale-mod-tool/linux-x64/UndertaleModCli");
+        if !executable.exists() {
+            return;
+        }
+        let temporary = tempfile::tempdir().unwrap();
+        let incomplete = temporary.path().join("UndertaleModCli");
+        fs::copy(&executable, &incomplete).unwrap();
+
+        let error = verify_packaged_tool(&incomplete, ToolKind::UndertaleModCli, "linux", "x64")
+            .unwrap_err();
+        assert!(matches!(error, RuntimeError::InvalidToolTree { .. }));
     }
 
     #[test]

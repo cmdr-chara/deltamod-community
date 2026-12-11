@@ -35,8 +35,8 @@ use deltamod_product_contracts::{
 use deltamod_tools_runtime::{
     copy_relative_regular_file_verified, g3m_apply, g3m_merge, inspect_regular_file,
     inspect_regular_file_size, inspect_relative_regular_file, read_relative_regular_file,
-    run_bounded_with_cancel_probe, undertale_mod_cli, verify_tool,
-    RuntimeError as ToolRuntimeError, ToolKind, ToolPath, DEFAULT_TIMEOUT, MAX_OUTPUT_BYTES,
+    run_bounded_with_cancel_probe, undertale_mod_cli, RuntimeError as ToolRuntimeError, ToolKind,
+    ToolPath, DEFAULT_TIMEOUT, MAX_OUTPUT_BYTES,
 };
 use deltamod_updater_launch_runtime::{GameRuntime, LaunchDisposition};
 use serde::{Deserialize, Serialize};

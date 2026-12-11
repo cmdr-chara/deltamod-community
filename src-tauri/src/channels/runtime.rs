@@ -2,7 +2,7 @@ use crate::{error, state::AppState};
 use deltamod_patching_runtime::{Compatibility, RequiredFile};
 use deltamod_product_contracts::{PreflightTransactionRoot, ValidatedRelativePath};
 use deltamod_profile_install_runtime::MAX_LEGACY_INSTALLATION_INDEX;
-use deltamod_tools_runtime::{verify_tool, ToolKind};
+use deltamod_tools_runtime::ToolKind;
 use serde_json::{json, Value};
 use std::{collections::BTreeSet, ffi::OsStr, fs, path::Path};
 
@@ -695,14 +695,11 @@ pub fn dispatch(state: &AppState, channel: &str, data: &[Value]) -> Result<Optio
             let verified = path
                 .as_deref()
                 .and_then(|candidate| {
-                    verify_tool(
+                    deltamod_tools_runtime::verify_packaged_tool(
                         candidate,
                         ToolKind::UndertaleModCli,
-                        deltamod_tools_runtime::pinned_release_sha256(
-                            ToolKind::UndertaleModCli,
-                            platform,
-                            arch,
-                        ),
+                        platform,
+                        arch,
                     )
                     .ok()
                 })
