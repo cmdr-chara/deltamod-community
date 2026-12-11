@@ -3,6 +3,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { readShellSource } = require('./shell-source');
 
 const projectRoot = path.join(__dirname, '..');
 
@@ -18,7 +19,7 @@ describe('theme audio playback', () => {
     });
 
     it('resets playback settings for non-theme music', () => {
-        const renderer = fs.readFileSync(path.join(projectRoot, 'web', 'index.js'), 'utf8');
+        const renderer = readShellSource(projectRoot);
 
         expect(renderer).toContain('configureMenuAudioPlayback(source);');
         expect(renderer).toContain("const configuredRate = isThemeTrack ? Number(theme?.musicPlaybackRate) : 1;");
@@ -26,7 +27,7 @@ describe('theme audio playback', () => {
     });
 
     it('restores each track only after its own metadata has loaded', () => {
-        const renderer = fs.readFileSync(path.join(projectRoot, 'web', 'index.js'), 'utf8');
+        const renderer = readShellSource(projectRoot);
         const switchSource = renderer.slice(
             renderer.indexOf('function switchMenuAudioSource'),
             renderer.indexOf('function loopMenuAudio')
@@ -41,7 +42,7 @@ describe('theme audio playback', () => {
     });
 
     it('does not move the entire theme background', () => {
-        const renderer = fs.readFileSync(path.join(projectRoot, 'web', 'index.js'), 'utf8');
+        const renderer = readShellSource(projectRoot);
         const css = fs.readFileSync(path.join(projectRoot, 'web', 'index.css'), 'utf8');
 
         expect(renderer).toContain('delete background.dataset.themeMotion;');
@@ -102,7 +103,7 @@ describe('theme audio playback', () => {
     });
 
     it('persists the Roaring Knight awakening and skips repeat transitions', () => {
-        const renderer = fs.readFileSync(path.join(projectRoot, 'web', 'index.js'), 'utf8');
+        const renderer = readShellSource(projectRoot);
         const preparation = renderer.slice(
             renderer.indexOf('async function prepareThemeTransition'),
             renderer.indexOf('function completeRoaringKnightAwakening')
@@ -128,7 +129,7 @@ describe('theme audio playback', () => {
     });
 
     it('pauses menu music while the application is in the background', () => {
-        const renderer = fs.readFileSync(path.join(projectRoot, 'web', 'index.js'), 'utf8');
+        const renderer = readShellSource(projectRoot);
         const suspend = renderer.slice(
             renderer.indexOf('function suspendApplicationMedia()'),
             renderer.indexOf('async function resumeApplicationMedia()')
@@ -146,7 +147,7 @@ describe('theme audio playback', () => {
     });
 
     it('preserves the loaded background video and playback position during standby', () => {
-        const renderer = fs.readFileSync(path.join(projectRoot, 'web', 'index.js'), 'utf8');
+        const renderer = readShellSource(projectRoot);
         const suspend = renderer.slice(
             renderer.indexOf('function suspendThemeBackgroundVideo()'),
             renderer.indexOf('function resumeThemeBackgroundVideo')
@@ -165,7 +166,7 @@ describe('theme audio playback', () => {
     });
 
     it('uses bundled and layered Roaring Knight movement and attack sounds', () => {
-        const renderer = fs.readFileSync(path.join(projectRoot, 'web', 'index.js'), 'utf8');
+        const renderer = readShellSource(projectRoot);
         const transitionSounds = renderer.slice(
             renderer.indexOf('const ROARING_KNIGHT_SFX'),
             renderer.indexOf('const ROARING_KNIGHT_MONOCHROME_SPRITES')

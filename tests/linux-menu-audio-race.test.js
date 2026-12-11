@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const { readShellSource } = require('./shell-source');
 const installLinuxMenuAudio = require('../web/linux-menu-audio');
 
 const projectRoot = path.join(__dirname, '..');
@@ -271,7 +272,7 @@ describe('Linux menu audio request coordination', () => {
         const source = 'tauri://localhost/web/themes/mus/chara-theme.mp3';
         const nativeBridgePlay = audio.play;
 
-        const renderer = fs.readFileSync(path.join(projectRoot, 'web', 'index.js'), 'utf8');
+        const renderer = readShellSource(projectRoot);
         const fallbackSource = renderer.slice(
             renderer.indexOf('async function fallBackFromThemeVideo'),
             renderer.indexOf('window._onClosePage')

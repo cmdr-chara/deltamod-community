@@ -4,9 +4,12 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { readShellSource } = require('./shell-source');
 
 const root = path.join(__dirname, '..');
-const read = relativePath => fs.readFileSync(path.join(root, relativePath), 'utf8');
+const read = relativePath => relativePath === 'web/index.js'
+    ? readShellSource(root)
+    : fs.readFileSync(path.join(root, relativePath), 'utf8');
 const withoutThemeSceneEffects = source => source.replace(
     /\/\* theme-scene-effects:start[\s\S]*?theme-scene-effects:end \*\//,
     ''

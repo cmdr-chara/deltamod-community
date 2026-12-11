@@ -1,0 +1,320 @@
+use super::*;
+
+impl Runtime {
+    /// Migration bridge for the Tauri shell: output construction and approval
+    /// use the hardened staging path (G3MTool runs only on private copies),
+    /// while the existing journal remains the temporary publisher/rollback
+    /// adapter. UndertaleModCli scripts still fail closed.
+    pub fn patch_staged_compatibility(
+        &self,
+        selected: &[String],
+        operation_id: &str,
+        mut emit: impl FnMut(Progress),
+        cancelled: impl Fn() -> bool,
+    ) -> Result<PatchResult, Error> {
+        self.restore()?;
+        let staged = self
+            .stage_patch_outputs(selected, operation_id, &mut emit, &cancelled)
+            .map_err(|error| Error::Staging(error.to_string()))?;
+        staged
+            .verify()
+            .map_err(|error| Error::Staging(error.to_string()))?;
+        if staged.artifacts().is_empty() {
+            staged
+                .discard_verified()
+                .map_err(|error| Error::Staging(error.to_string()))?;
+            emit(progress_event(operation_id, "patching", 0, 0, None, None));
+            return Ok(PatchResult {
+                patched: true,
+                log: String::new(),
+                full_log: String::new(),
+            });
+        }
+
+        let journal_path = self.game_root.join(JOURNAL_NAME);
+        let mut journal = new_journal();
+        if let Err(error) = write_journal(&journal_path, &journal) {
+            let _ = staged.discard_verified();
+            return Err(Error::Transaction(error.to_string()));
+        }
+        let result = self.commit_staged_compatibility(
+            &staged,
+            &journal_path,
+            &mut journal,
+            operation_id,
+            &mut emit,
+            &cancelled,
+        );
+        match result {
+            Ok(()) => {
+                journal.state = "patched".into();
+                journal.completed_at = Some(now_millis().to_string());
+                if let Err(error) = write_journal(&journal_path, &journal) {
+                    let restore_error = restore(&self.game_root, &journal_path, &mut journal).err();
+                    let _ = staged.discard_verified();
+                    return Err(Error::Transaction(match restore_error {
+                        Some(restore_error) => {
+                            format!("{error}; rollback failed: {restore_error}")
+                        }
+                        None => error.to_string(),
+                    }));
+                }
+                if let Err(error) = staged.discard_verified() {
+                    let restore_error = restore(&self.game_root, &journal_path, &mut journal).err();
+                    return Err(Error::Transaction(match restore_error {
+                        Some(restore_error) => {
+                            format!("{error}; rollback failed: {restore_error}")
+                        }
+                        None => error.to_string(),
+                    }));
+                }
+                Ok(PatchResult {
+                    patched: true,
+                    log: String::new(),
+                    full_log: String::new(),
+                })
+            }
+            Err(error) => {
+                let restore_error = restore(&self.game_root, &journal_path, &mut journal).err();
+                let _ = staged.discard_verified();
+                if let Some(restore_error) = restore_error {
+                    Err(Error::Transaction(format!(
+                        "{error}; rollback failed: {restore_error}"
+                    )))
+                } else {
+                    Err(error)
+                }
+            }
+        }
+    }
+
+    pub(super) fn commit_staged_compatibility(
+        &self,
+        staged: &StagedPatchSet,
+        journal_path: &Path,
+        journal: &mut Journal,
+        operation_id: &str,
+        emit: &mut impl FnMut(Progress),
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<(), Error> {
+        let total = staged.artifacts().len();
+        for (index, artifact) in staged.artifacts().iter().enumerate() {
+            check_cancel(cancelled)?;
+            let relative = checked_relative(artifact.target().relative_path())
+                .map_err(|_| Error::InvalidTarget)?;
+            let destination = self.game_root.join(&relative);
+            if let Some(parent) = destination.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            backup(
+                &self.game_root,
+                journal_path,
+                journal,
+                artifact.target().relative_path(),
+            )
+            .map_err(|error| Error::Transaction(error.to_string()))?;
+            let source = inspect_regular_file(artifact.path(), MAX_STAGED_ARTIFACT_BYTES)
+                .map_err(|error| Error::Staging(error.to_string()))?;
+            if source.sha256() != artifact.sha256() || source.size() != artifact.size() {
+                return Err(Error::Staging("staged artifact changed".into()));
+            }
+            fs::copy(artifact.path(), &destination)?;
+            let published = inspect_regular_file(&destination, MAX_STAGED_ARTIFACT_BYTES)
+                .map_err(|error| Error::Transaction(error.to_string()))?;
+            if published.sha256() != artifact.sha256() || published.size() != artifact.size() {
+                return Err(Error::Transaction(
+                    "published output failed verification".into(),
+                ));
+            }
+            emit(progress_event(
+                operation_id,
+                "patching",
+                index + 1,
+                total,
+                Some(artifact.target().relative_path().to_owned()),
+                None,
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn tool(&self, kind: ToolKind) -> Result<ToolPath, Error> {
+        let path = kind
+            .packaged_path(&self.tools_root, &self.platform_name, &self.arch)
+            .map_err(|error| Error::Tool(error.to_string()))?;
+        verify_tool(&path, kind, None).map_err(|error| Error::Tool(error.to_string()))
+    }
+
+    pub(super) fn stage_scripts(
+        &self,
+        plan: &PatchPlan,
+        staging: &Path,
+        tool: Option<&ToolPath>,
+        operation_id: &str,
+        emit: &mut impl FnMut(Progress),
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<HashMap<String, PathBuf>, Error> {
+        let groups = grouped(plan, PatchType::Csx);
+        let total = groups.len();
+        let mut outputs = HashMap::new();
+        for (index, (target, patches)) in groups.into_iter().enumerate() {
+            check_cancel(cancelled)?;
+            let tool = tool.ok_or_else(|| Error::Tool("UndertaleModCli is missing".into()))?;
+            let input = staging.join(format!("input-{index}"));
+            let output = staging.join(format!("output-{index}"));
+            fs::copy(&patches[0].target, &input)?;
+            let mut snapshots = HashMap::<PathBuf, TempDir>::new();
+            let mut staged = Vec::new();
+            for patch in &patches {
+                if !snapshots.contains_key(&patch.candidate.mod_root) {
+                    let snapshot = tempfile::Builder::new()
+                        .prefix("mod-")
+                        .tempdir_in(staging)?;
+                    copy_tree(&patch.candidate.mod_root, snapshot.path())?;
+                    if tree_sha256(snapshot.path())?
+                        != patch
+                            .mod_tree_sha256
+                            .as_deref()
+                            .ok_or_else(|| Error::Plan("CSX snapshot was not approved".into()))?
+                    {
+                        return Err(Error::Plan(format!(
+                            "Mod resources for CSX patch \"{}\" changed after approval",
+                            patch.candidate.patch
+                        )));
+                    }
+                    snapshots.insert(patch.candidate.mod_root.clone(), snapshot);
+                }
+                let relative =
+                    checked_relative(&patch.candidate.patch).map_err(|_| Error::InvalidTarget)?;
+                staged.push(snapshots[&patch.candidate.mod_root].path().join(relative));
+            }
+            emit(progress_event(
+                operation_id,
+                "scripts",
+                index,
+                total,
+                Some(target.clone()),
+                None,
+            ));
+            let tool_log = run_tool(
+                &undertale_mod_cli(tool, &input, &output, &staged),
+                cancelled,
+            )?;
+            if !tool_log.is_empty() {
+                emit(progress_event(
+                    operation_id,
+                    "scripts",
+                    index,
+                    total,
+                    Some(target.clone()),
+                    Some(format!("[UTMT] {tool_log}")),
+                ));
+            }
+            regular_file(&output)?;
+            outputs.insert(target, output);
+        }
+        Ok(outputs)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn commit_plan(
+        &self,
+        plan: &PatchPlan,
+        scripts: &HashMap<String, PathBuf>,
+        g3m: Option<&ToolPath>,
+        journal_path: &Path,
+        journal: &mut Journal,
+        operation_id: &str,
+        emit: &mut impl FnMut(Progress),
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<String, Error> {
+        let mut completed = 0;
+        let mut full_log = String::new();
+        for patch in plan.patches.iter().filter(|patch| {
+            matches!(
+                patch.candidate.patch_type,
+                PatchType::Override | PatchType::Copy
+            )
+        }) {
+            check_cancel(cancelled)?;
+            verify_approved_source(patch)?;
+            backup_target(plan, patch, journal_path, journal)?;
+            fs::copy(&patch.source, &patch.target)?;
+            completed += 1;
+            emit(progress_event(
+                operation_id,
+                "patching",
+                completed,
+                plan.operation_count,
+                Some(patch.candidate.to.clone()),
+                None,
+            ));
+        }
+        for (target, patches) in grouped_merges(plan) {
+            check_cancel(cancelled)?;
+            let patch = &patches[0];
+            for patch in &patches {
+                verify_approved_source(patch)?;
+            }
+            backup_target(plan, patch, journal_path, journal)?;
+            let backup_path = plan
+                .game_root
+                .join(".deltamod-community-patch-backups")
+                .join(&journal.transaction_id)
+                .join(checked_relative(&target).map_err(|_| Error::InvalidTarget)?);
+            let backup_relative = Path::new(".deltamod-community-patch-backups")
+                .join(&journal.transaction_id)
+                .join(checked_relative(&target).map_err(|_| Error::InvalidTarget)?);
+            let tool = g3m.ok_or_else(|| Error::Tool("G3MTool is missing".into()))?;
+            let spec = if patches.len() == 1 {
+                g3m_apply(
+                    tool,
+                    &plan.game_root,
+                    &backup_relative,
+                    &patch.source,
+                    Path::new(&target),
+                )
+            } else {
+                g3m_merge(
+                    tool,
+                    &plan.game_root,
+                    &backup_path,
+                    &patches.iter().map(|p| p.source.clone()).collect::<Vec<_>>(),
+                    &patch.target,
+                )
+            };
+            let output = run_tool(&spec, cancelled)?;
+            let event_output = (!output.is_empty()).then(|| format!("[G3MTOOL] {output}"));
+            full_log.push_str(&output);
+            completed += 1;
+            emit(progress_event(
+                operation_id,
+                "patching",
+                completed,
+                plan.operation_count,
+                Some(target),
+                event_output,
+            ));
+        }
+        for (target, patches) in grouped(plan, PatchType::Csx) {
+            check_cancel(cancelled)?;
+            let patch = &patches[0];
+            backup_target(plan, patch, journal_path, journal)?;
+            let output = scripts
+                .get(&target)
+                .ok_or_else(|| Error::Tool("UndertaleModCli output is missing".into()))?;
+            regular_file(output)?;
+            fs::copy(output, &patch.target)?;
+            completed += 1;
+            emit(progress_event(
+                operation_id,
+                "patching",
+                completed,
+                plan.operation_count,
+                Some(target),
+                None,
+            ));
+        }
+        Ok(full_log)
+    }
+}

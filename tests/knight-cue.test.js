@@ -1,7 +1,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
+const { readShellSource } = require('./shell-source');
 const vm = require('node:vm');
-const source = fs.readFileSync(path.join(__dirname, '../web/index.js'), 'utf8');
+const source = readShellSource(path.join(__dirname, '..'));
 function harness() {
     let now = 0;
     let tick;

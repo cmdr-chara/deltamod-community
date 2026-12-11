@@ -1,5 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
+const { readShellSource } = require('./shell-source');
 
 const {
     EVENTS,
@@ -96,7 +97,7 @@ describe('universal seasonal events', () => {
 
     it('loads before the boot renderer and waits for the real theme colors', () => {
         const markup = fs.readFileSync(path.join(projectRoot, 'web', 'index.html'), 'utf8');
-        const renderer = fs.readFileSync(path.join(projectRoot, 'web', 'index.js'), 'utf8');
+        const renderer = readShellSource(projectRoot);
         expect(markup.indexOf('modules/seasonal-events.js'))
             .toBeLessThan(markup.indexOf('boot/deltamod-boot.js'));
         expect(renderer).toContain('window.SeasonalEvents?.setThemeReady(true)');

@@ -1,5 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
+const { readShellSource } = require('./shell-source');
 
 const root = path.join(__dirname, '..');
 const viewsRoot = path.join(root, 'web', 'views');
@@ -81,14 +82,14 @@ describe('renderer page smoke contracts', () => {
 
     it('closes through the backend instead of clearing the WebView document', () => {
         const appMarkup = read(path.join(root, 'web', 'index.html'));
-        const appScript = read(path.join(root, 'web', 'index.js'));
+        const appScript = readShellSource(root);
         expect(appMarkup).toContain('onclick="closeCommunity()"');
         expect(appMarkup).not.toContain('onclick="window.close()"');
         expect(appScript).toContain("invoke('quitCommunityForEasterEgg', [])");
     });
 
     it('updates theme and language without reloading the current page', () => {
-        const appScript = read(path.join(root, 'web', 'index.js'));
+        const appScript = readShellSource(root);
         const localization = read(path.join(root, 'web', 'modules', 'localization.js'));
         const themeRefresh = appScript.slice(
             appScript.indexOf('async function themeRefresh'),
@@ -102,7 +103,7 @@ describe('renderer page smoke contracts', () => {
     });
 
     it('does not rerender an already active section when its navigation is clicked again', () => {
-        const appScript = read(path.join(root, 'web', 'index.js'));
+        const appScript = readShellSource(root);
         const sidebarNavigation = appScript.slice(
             appScript.indexOf("var ribbon = document.querySelectorAll('.sidebar-button')"),
             appScript.indexOf('// Initialize Theme prior to initial page loads')

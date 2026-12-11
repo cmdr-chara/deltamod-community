@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const { readShellSource, SHELL_SOURCE_FILES } = require('./shell-source');
 
 const projectRoot = path.resolve(__dirname, '..');
 
@@ -25,10 +26,21 @@ describe('Deltamod boot screen integration', () => {
         expect(css).toContain('body.deltamod-ui-entering > .language-wheel-toggle');
     });
 
+    test('loads shell modules in order before the renderer entrypoint', () => {
+        const html = fs.readFileSync(path.join(projectRoot, 'web', 'index.html'), 'utf8');
+        let previous = -1;
+        for (const file of SHELL_SOURCE_FILES.slice(0, -1)) {
+            const position = html.indexOf(`'./${file}'`);
+            expect(position).toBeGreaterThan(previous);
+            previous = position;
+        }
+        expect(html.indexOf("'index.js'")).toBeGreaterThan(previous);
+    });
+
     test('keeps the alert overlay empty and hidden until renderer-owned content exists', () => {
         const html = fs.readFileSync(path.join(projectRoot, 'web', 'index.html'), 'utf8');
         const css = fs.readFileSync(path.join(projectRoot, 'web', 'index.css'), 'utf8');
-        const renderer = fs.readFileSync(path.join(projectRoot, 'web', 'index.js'), 'utf8');
+        const renderer = readShellSource(projectRoot);
         expect(html).toContain('<div class="alertMain" hidden>');
         expect(html).not.toContain('Example Alert');
         expect(css).toContain('.alertMain[hidden]');
@@ -37,7 +49,7 @@ describe('Deltamod boot screen integration', () => {
     });
 
     test('connects theme and real initialization milestones to the boot API', () => {
-        const renderer = fs.readFileSync(path.join(projectRoot, 'web', 'index.js'), 'utf8');
+        const renderer = readShellSource(projectRoot);
         const bootEntry = fs.readFileSync(path.join(projectRoot, 'web', 'boot-entry.tsx'), 'utf8');
         const bootScreen = fs.readFileSync(path.join(projectRoot, 'web', 'components', 'DeltamodBootScreen.tsx'), 'utf8');
         expect(renderer).toContain('window.DeltamodBoot?.setTheme');
@@ -64,7 +76,7 @@ describe('Deltamod boot screen integration', () => {
             path.join(projectRoot, 'web', 'themes', 'data', 'chara.theme.json'),
             'utf8'
         ));
-        const renderer = fs.readFileSync(path.join(projectRoot, 'web', 'index.js'), 'utf8');
+        const renderer = readShellSource(projectRoot);
         const bootSource = fs.readFileSync(path.join(projectRoot, 'web', 'components', 'DeltamodBootScreen.tsx'), 'utf8');
 
         expect(theme.bootSyncTime).toBeCloseTo(5.6, 2);
