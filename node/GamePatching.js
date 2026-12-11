@@ -332,7 +332,8 @@ async function approvePatchPlan(plan, options = {}) {
     const request = plan?._nativeValidationRequest;
     if (!request) return validatePatchPlanFallback(plan);
     const validation = (options.validatePatchPlanNative || validatePatchPlanNative)(request, {
-        sidecarPath: options.patchPlanWorkerPath
+        sidecarPath: options.patchPlanWorkerPath,
+        signal: options.signal
     });
     if (validation === null) return validatePatchPlanFallback(plan);
     const approval = await validation;
@@ -565,6 +566,23 @@ function backupTargetFallback(target, journal, gamePath) {
     writeJournal(gamePath, journal);
 }
 
+function patchCancelledError(tool = 'Patching') {
+    const error = new Error(`${tool} was cancelled.`);
+    error.code = 'PATCH_CANCELLED';
+    return error;
+}
+
+function validatePatchSignal(signal) {
+    if (signal && (typeof signal.addEventListener !== 'function'
+        || typeof signal.removeEventListener !== 'function')) {
+        throw new Error('Patch cancellation signal is invalid.');
+    }
+}
+
+function checkPatchCancelled(signal, tool) {
+    if (signal?.aborted) throw patchCancelledError(tool);
+}
+
 function toolOutputLimit(options) {
     const limit = options.maxOutputBytes ?? MAX_TOOL_OUTPUT_BYTES;
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_TOOL_OUTPUT_BYTES) {
@@ -592,6 +610,8 @@ function createToolOutputCapture(limit) {
 }
 
 async function g3mtool(callback, args, gamePath, options = {}) {
+    validatePatchSignal(options.signal);
+    checkPatchCancelled(options.signal, 'G3MTool');
     const patcherPath = options.patcherPath || patcherPathFor();
     console.log('Running G3MTool with args:', args.join(' '));
     return new Promise((resolve, reject) => {
@@ -618,9 +638,17 @@ async function g3mtool(callback, args, gamePath, options = {}) {
             if (settled) return;
             settled = true;
             clearTimeout(timeout);
+            options.signal?.removeEventListener('abort', abort);
             activePatchers.delete(child);
             action();
         };
+        const abort = () => {
+            if (settled) return;
+            (options.terminateProcessTree || terminateProcessTree)(child);
+            finish(() => reject(patchCancelledError('G3MTool')));
+        };
+        options.signal?.addEventListener('abort', abort, { once: true });
+        if (options.signal?.aborted) abort();
 
         const outputLimit = toolOutputLimit(options);
         const capture = createToolOutputCapture(outputLimit);
@@ -732,6 +760,8 @@ async function runUndertaleModScripts(group, stagingRoot, log, options = {}) {
         '--scripts', ...stagedScripts
     ];
 
+    validatePatchSignal(options.signal);
+    checkPatchCancelled(options.signal, 'UndertaleModCli');
     log(`Running ${group.patches.length} UndertaleModTool script(s) for ${group.relativeTarget}.`);
     await new Promise((resolve, reject) => {
         const child = (options.spawnImpl || spawn)(executable, args, {
@@ -759,9 +789,17 @@ async function runUndertaleModScripts(group, stagingRoot, log, options = {}) {
             if (settled) return;
             settled = true;
             clearTimeout(timeout);
+            options.signal?.removeEventListener('abort', abort);
             activePatchers.delete(child);
             action();
         };
+        const abort = () => {
+            if (settled) return;
+            (options.terminateProcessTree || terminateProcessTree)(child);
+            finish(() => reject(patchCancelledError('UndertaleModCli')));
+        };
+        options.signal?.addEventListener('abort', abort, { once: true });
+        if (options.signal?.aborted) abort();
         const timeout = setTimeout(() => {
             if (settled) return;
             (options.terminateProcessTree || terminateProcessTree)(child);
@@ -782,6 +820,7 @@ async function runUndertaleModScripts(group, stagingRoot, log, options = {}) {
 }
 
 async function startGamePatch(gamePath, modFolder, mods, logCallback, progressCallback, options = {}) {
+    validatePatchSignal(options.signal);
     let fullLog = '';
     const log = (...args) => {
         const message = args.join(' ');
@@ -816,6 +855,7 @@ async function startGamePatch(gamePath, modFolder, mods, logCallback, progressCa
     const stagedScripts = [];
     try {
         for (const group of plan.scripts) {
+            checkPatchCancelled(options.signal);
             stagedScripts.push({
                 group,
                 output: await runUndertaleModScripts(group, scriptStagingRoot, log, options)
@@ -839,20 +879,24 @@ async function startGamePatch(gamePath, modFolder, mods, logCallback, progressCa
 
     try {
         for (const patch of plan.direct) {
+            checkPatchCancelled(options.signal);
             assertPatchFile(patch.source, `Patch source "${patch.patch}"`);
             if (fs.existsSync(patch.target)) assertPatchFile(patch.target, `Patch target "${patch.to}"`);
             log(`Applying ${patch.type} patch from "${patch.modName}" to ${patch.to}.`);
             await backupTarget(patch.target, journal, gamePath, options);
+            checkPatchCancelled(options.signal);
             fs.copyFileSync(patch.source, patch.target);
             completed += 1;
             progress();
         }
 
         for (const group of plan.merged) {
+            checkPatchCancelled(options.signal);
             assertPatchFile(group.target, `Patch target "${group.relativeTarget}"`);
             for (const patch of group.patches) assertPatchFile(patch.source, `Patch source "${patch.patch}"`);
             log(`Applying ${group.patches.length} merge patch(es) to ${group.relativeTarget}.`);
             await backupTarget(group.target, journal, gamePath, options);
+            checkPatchCancelled(options.signal);
             const backup = resolveWithin(
                 gamePath,
                 path.join(BACKUP_DIRECTORY_NAME, journal.transactionId, group.relativeTarget),
@@ -881,10 +925,12 @@ async function startGamePatch(gamePath, modFolder, mods, logCallback, progressCa
         }
 
         for (const staged of stagedScripts) {
+            checkPatchCancelled(options.signal);
             assertPatchFile(staged.group.target, `Patch target "${staged.group.relativeTarget}"`);
             assertPatchFile(staged.output, 'UndertaleModCli output');
             log(`Committing ${staged.group.patches.length} CSX script patch(es) to ${staged.group.relativeTarget}.`);
             await backupTarget(staged.group.target, journal, gamePath, options);
+            checkPatchCancelled(options.signal);
             fs.copyFileSync(staged.output, staged.group.target);
             completed += 1;
             progress();

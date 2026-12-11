@@ -432,6 +432,69 @@ describe('patch planning', () => {
         expect(terminateProcessTree).toHaveBeenCalledWith(child);
     });
 
+    it('cancels UndertaleModCli and leaves the game unchanged', async () => {
+        const data = fixture();
+        const gameData = path.join(data.game, 'data.win');
+        fs.writeFileSync(gameData, 'FORM-original');
+        fs.writeFileSync(path.join(data.mod, 'files', 'patch.csx'), 'script');
+        fs.writeFileSync(path.join(data.mod, 'modding.xml'), '<root><patch type="csx" patch="files/patch.csx" to="data.win"/></root>');
+        const controller = new AbortController();
+        let child;
+        const terminateProcessTree = vi.fn();
+        const spawnImpl = () => {
+            child = new EventEmitter();
+            child.stdout = new EventEmitter();
+            child.stderr = new EventEmitter();
+            child.kill = vi.fn();
+            queueMicrotask(() => controller.abort());
+            return child;
+        };
+
+        const result = await startGamePatch(data.game, data.mods, ['example-id'], null, null, {
+            platform: 'win32',
+            arch: 'x64',
+            undertaleModCliPath: process.execPath,
+            spawnImpl,
+            terminateProcessTree,
+            signal: controller.signal
+        });
+
+        expect(result.patched).toBe(false);
+        expect(result.log).toMatch(/undertalemodcli was cancelled/i);
+        expect(terminateProcessTree).toHaveBeenCalledWith(child);
+        expect(fs.readFileSync(gameData, 'utf8')).toBe('FORM-original');
+    });
+
+    it('cancels G3MTool and rolls back the target', async () => {
+        const data = fixture();
+        fs.writeFileSync(path.join(data.mod, 'modding.xml'), '<root><patch type="xdelta" patch="files/replacement.txt" to="data/target.txt"/></root>');
+        const controller = new AbortController();
+        let child;
+        const terminateProcessTree = vi.fn();
+        const spawnImpl = () => {
+            child = new EventEmitter();
+            child.stdout = new EventEmitter();
+            child.stderr = new EventEmitter();
+            child.kill = vi.fn();
+            queueMicrotask(() => controller.abort());
+            return child;
+        };
+        const target = path.join(data.game, 'data', 'target.txt');
+
+        const result = await startGamePatch(data.game, data.mods, ['example-id'], null, null, {
+            patcherPath: process.execPath,
+            spawnImpl,
+            terminateProcessTree,
+            signal: controller.signal
+        });
+
+        expect(result.patched).toBe(false);
+        expect(result.log).toMatch(/g3mtool was cancelled/i);
+        expect(terminateProcessTree).toHaveBeenCalledWith(child);
+        expect(fs.readFileSync(target, 'utf8')).toBe('original');
+        expect(fs.existsSync(path.join(data.game, '.deltamod-community-patch-journal.json'))).toBe(false);
+    });
+
     it('leaves the game unchanged when UndertaleModCli times out', async () => {
         const data = fixture();
         const gameData = path.join(data.game, 'data.win');
