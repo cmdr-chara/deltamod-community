@@ -57,12 +57,13 @@ function validateRelativePath(candidate) {
     }
 
     const separated = decoded.replace(/[\\/]+/g, path.sep);
-    if (separated.split(path.sep).some(segment => segment === '..')) {
+    const segments = separated.split(path.sep);
+    if (segments.some(segment => segment === '..')) {
         throw new UnsafePathError('Path traversal is not allowed.', candidate);
     }
 
-    const normalized = path.normalize(separated);
-    return normalized;
+    const normalizedSegments = segments.filter(segment => segment !== '' && segment !== '.');
+    return normalizedSegments.length ? normalizedSegments.join(path.sep) : '.';
 }
 
 function isWithin(root, target, allowRoot = false) {

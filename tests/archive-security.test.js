@@ -37,8 +37,18 @@ describe('archive validation', () => {
             { name: 'same.txt', size: '1', attr: 'A' }
         ])).toThrow(/duplicate/i);
         expect(() => validateArchiveEntries([
+            { name: 'same.txt', size: '1', attr: 'A' },
+            { name: 'same.txt/', size: '1', attr: 'A' }
+        ])).toThrow(/duplicate/i);
+        expect(() => validateArchiveEntries([
             { name: 'linked', size: '1', attr: 'lrwxrwxrwx' }
         ])).toThrow(/links/i);
+    });
+
+    it('rejects root aliases in archive entries', () => {
+        expect(() => validateArchiveEntries([
+            { name: './', size: '1', attr: 'A' }
+        ])).toThrow(/Unsafe archive entry/);
     });
 
     it('enforces expanded-size and entry limits', () => {
@@ -61,6 +71,9 @@ describe('archive validation', () => {
         ])).toThrow(/Invalid archive entry size/i);
         expect(() => validateArchiveEntries([
             { name: 'unsafe-integer.bin', size: String(Number.MAX_SAFE_INTEGER + 1), attr: 'A' }
+        ])).toThrow(/Invalid archive entry size/i);
+        expect(() => validateArchiveEntries([
+            { name: 'rounded-integer.bin', size: '9007199254740993', attr: 'A' }
         ])).toThrow(/Invalid archive entry size/i);
         expect(() => validateArchiveEntries([
             { name: 'file.bin', size: '1', attr: 'A' }

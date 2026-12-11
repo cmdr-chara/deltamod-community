@@ -35,6 +35,22 @@ function normalizeLimits(limits = {}) {
     return normalized;
 }
 
+const MAX_SAFE_SIZE = BigInt(Number.MAX_SAFE_INTEGER);
+
+function archiveEntrySize(value) {
+    if (typeof value === 'number') {
+        return Number.isSafeInteger(value) && value >= 0 ? value : null;
+    }
+    if (typeof value === 'bigint') {
+        return value >= 0n && value <= MAX_SAFE_SIZE ? Number(value) : null;
+    }
+    if (typeof value === 'string' && /^\d+$/.test(value)) {
+        const size = BigInt(value);
+        return size <= MAX_SAFE_SIZE ? Number(size) : null;
+    }
+    return null;
+}
+
 function validateArchiveEntries(entries, limits = {}) {
     const effective = normalizeLimits(limits);
     if (!Array.isArray(entries) || entries.length === 0) {
@@ -89,8 +105,8 @@ function validateArchiveEntries(entries, limits = {}) {
             );
         }
 
-        const size = Number(entry.size || 0);
-        if (!Number.isSafeInteger(size) || size < 0) {
+        const size = archiveEntrySize(entry.size ?? 0);
+        if (size === null) {
             throw new UnsafeArchiveError('ARCHIVE_INVALID_SIZE', `Invalid archive entry size: ${originalName}`);
         }
         expandedBytes += size;

@@ -76,4 +76,10 @@ describe('validateRelativePath', () => {
     it('rejects null bytes', () => {
         expect(() => validateRelativePath('file\0.txt')).toThrow(UnsafePathError);
     });
+
+    it('uses the same lexical normalization as the native path contract', () => {
+        expect(validateRelativePath('mod//./data\\file')).toBe(path.join('mod', 'data', 'file'));
+        expect(validateRelativePath('./')).toBe('.');
+        expect(validateRelativePath('mod/file/')).toBe(path.join('mod', 'file'));
+    });
 });

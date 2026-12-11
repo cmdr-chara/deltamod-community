@@ -484,6 +484,15 @@ mod tests {
             ),
             Err(UnsafeArchiveError::DuplicatePath)
         );
+        let trailing_separator = [entry("mod/file", 1, "A"), entry("mod/file/", 1, "A")];
+        assert_eq!(
+            validate_archive_entries_with_case(
+                &trailing_separator,
+                ArchiveLimits::default(),
+                CaseSensitivity::Sensitive
+            ),
+            Err(UnsafeArchiveError::DuplicatePath)
+        );
     }
 
     #[test]
