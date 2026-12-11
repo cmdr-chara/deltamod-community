@@ -264,51 +264,66 @@ async function copyFileWithProgress(source, destination, context) {
         checkCancelled(context.signal);
         await fs.promises.mkdir(path.dirname(destination), { recursive: true });
         await fs.promises.rm(destination, { force: true });
-        let currentFileBytes = 0;
+        let input;
+        let output;
+        let created = false;
 
         try {
-            await new Promise((resolve, reject) => {
-                const input = fs.createReadStream(source);
-                const output = fs.createWriteStream(destination, { flags: 'wx' });
-                const abort = () => {
-                    const error = new StagedCopyError('COPY_CANCELLED', 'The import was cancelled.');
-                    input.destroy(error);
-                    output.destroy(error);
-                };
-                context.signal?.addEventListener('abort', abort, { once: true });
-                input.on('data', chunk => {
-                    currentFileBytes += chunk.length;
-                    if (currentFileBytes > context.expectedSize) {
-                        const error = new StagedCopyError('SOURCE_CHANGED', 'The source changed during copying.', { source });
-                        input.destroy(error);
-                        output.destroy(error);
-                        return;
-                    }
-                    context.onProgress?.({
-                        operationId: context.operationId,
-                        phase: 'copy',
-                        completed: context.completedBytes + currentFileBytes,
-                        total: context.totalBytes,
-                        currentItem: context.currentItem
-                    });
-                });
-                input.on('error', reject);
-                output.on('error', reject);
-                output.on('finish', () => {
-                    try {
-                        if (typeof output.fd !== 'number') throw new Error('copy output is not open');
-                        fs.fsyncSync(output.fd);
-                        resolve();
-                    } catch (error) {
-                        reject(error);
-                    }
-                });
-                output.on('close', () => context.signal?.removeEventListener('abort', abort));
-                input.pipe(output);
+            await verifySourceEntry({
+                absolute: source,
+                type: 'file',
+                snapshot: context.snapshot
             });
-            if (currentFileBytes !== context.expectedSize) {
+            input = await fs.promises.open(source, 'r');
+            const opened = await input.stat();
+            if (!sameSourceSnapshot(sourceSnapshot(opened, 'file'), context.snapshot)) {
                 throw new StagedCopyError('SOURCE_CHANGED', 'The source changed during copying.', { source });
             }
+            output = await fs.promises.open(destination, 'wx', 0o600);
+            created = true;
+
+            const buffer = Buffer.allocUnsafe(1024 * 1024);
+            let position = 0;
+            for (;;) {
+                checkCancelled(context.signal);
+                const { bytesRead } = await input.read(buffer, 0, buffer.length, position);
+                if (bytesRead === 0) break;
+                let written = 0;
+                while (written < bytesRead) {
+                    const { bytesWritten } = await output.write(
+                        buffer,
+                        written,
+                        bytesRead - written,
+                        position + written
+                    );
+                    if (bytesWritten === 0) {
+                        throw new StagedCopyError('COPY_FAILED', 'The copy could not be completely written.', {
+                            source,
+                            operation: 'copyfile'
+                        });
+                    }
+                    written += bytesWritten;
+                }
+                position += bytesRead;
+                if (position > context.expectedSize) {
+                    throw new StagedCopyError('SOURCE_CHANGED', 'The source changed during copying.', { source });
+                }
+                context.onProgress?.({
+                    operationId: context.operationId,
+                    phase: 'copy',
+                    completed: context.completedBytes + position,
+                    total: context.totalBytes,
+                    currentItem: context.currentItem
+                });
+            }
+            if (position !== context.expectedSize) {
+                throw new StagedCopyError('SOURCE_CHANGED', 'The source changed during copying.', { source });
+            }
+            await output.sync();
+            await output.close();
+            output = null;
+            await input.close();
+            input = null;
             await verifySourceEntry({
                 absolute: source,
                 type: 'file',
@@ -320,7 +335,15 @@ async function copyFileWithProgress(source, destination, context) {
             return;
         } catch (error) {
             lastError = error;
-            await fs.promises.rm(destination, { force: true });
+            if (output) {
+                await output.close().catch(() => {});
+                output = null;
+            }
+            if (input) {
+                await input.close().catch(() => {});
+                input = null;
+            }
+            if (created) await fs.promises.rm(destination, { force: true }).catch(() => {});
             if (error.code === 'COPY_CANCELLED' || error.code === 'SOURCE_CHANGED') throw error;
             if (!['EIO', 'EBUSY', 'EPERM', 'EACCES'].includes(error.code) || attempt === attempts) break;
             await new Promise(resolve => setTimeout(resolve, 150 * attempt));

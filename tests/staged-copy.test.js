@@ -104,6 +104,33 @@ it('fallback rejects source mutation before publishing the destination', async (
     expect(fs.readdirSync(root).some(name => name.includes('.importing-'))).toBe(false);
 });
 
+it('fallback rejects a source replaced before its copy descriptor opens', async () => {
+    const root = temporaryRoot();
+    const source = path.join(root, 'source');
+    const destination = path.join(root, 'destination');
+    fs.mkdirSync(source);
+    const target = path.join(source, 'data.win');
+    fs.writeFileSync(target, 'data');
+    const originalOpen = fs.promises.open;
+    let triggered = false;
+    fs.promises.open = async (file, ...args) => {
+        if (!triggered && path.resolve(String(file)) === target) {
+            triggered = true;
+            fs.writeFileSync(target, 'mutated before open');
+        }
+        return originalOpen.call(fs.promises, file, ...args);
+    };
+
+    try {
+        await expect(copyDirectoryAtomic({ source, destination, sidecarPath: undefined }))
+            .rejects.toMatchObject({ code: 'SOURCE_CHANGED' });
+    } finally {
+        fs.promises.open = originalOpen;
+    }
+    expect(triggered).toBe(true);
+    expect(fs.existsSync(destination)).toBe(false);
+});
+
 it('fallback preserves executable bits without importing permissive write bits', async () => {
     if (process.platform === 'win32') return;
     const root = temporaryRoot();
