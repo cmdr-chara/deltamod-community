@@ -12,6 +12,66 @@ function temporaryName(filePath) {
     return `${filePath}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
 }
 
+function validateBackupSourceStats(stats, filePath) {
+    if (!stats.isFile() || stats.isSymbolicLink()) {
+        throw new Error(`Cannot back up a non-regular or linked store: ${filePath}`);
+    }
+    if (stats.nlink !== 1n) {
+        throw new Error(`Cannot back up a hardlinked store: ${filePath}`);
+    }
+}
+
+function copyStoreBackup(filePath, backupTempPath) {
+    const pathBefore = fs.lstatSync(filePath, { bigint: true });
+    validateBackupSourceStats(pathBefore, filePath);
+    const sourceMode = typeof pathBefore.mode === 'bigint'
+        ? Number(pathBefore.mode & 0o777n)
+        : pathBefore.mode & 0o777;
+    const sourceDescriptor = fs.openSync(filePath, 'r');
+    let backupDescriptor;
+    try {
+        const openedBefore = fs.fstatSync(sourceDescriptor, { bigint: true });
+        validateBackupSourceStats(openedBefore, filePath);
+        if (jsonStoreStatsChanged(pathBefore, openedBefore)) {
+            throw new Error(`Store changed before it could be backed up: ${filePath}`);
+        }
+        backupDescriptor = fs.openSync(backupTempPath, 'wx', sourceMode);
+        const buffer = Buffer.allocUnsafe(1024 * 1024);
+        let position = 0;
+        for (;;) {
+            const bytesRead = fs.readSync(sourceDescriptor, buffer, 0, buffer.length, position);
+            if (bytesRead === 0) break;
+            let written = 0;
+            while (written < bytesRead) {
+                const amount = fs.writeSync(
+                    backupDescriptor,
+                    buffer,
+                    written,
+                    bytesRead - written,
+                    position + written
+                );
+                if (amount === 0) throw new Error(`Could not finish writing store backup: ${filePath}`);
+                written += amount;
+            }
+            position += bytesRead;
+        }
+        fs.fsyncSync(backupDescriptor);
+        const openedAfter = fs.fstatSync(sourceDescriptor, { bigint: true });
+        const pathAfter = fs.lstatSync(filePath, { bigint: true });
+        validateBackupSourceStats(openedAfter, filePath);
+        validateBackupSourceStats(pathAfter, filePath);
+        if (jsonStoreStatsChanged(openedBefore, openedAfter)
+            || jsonStoreStatsChanged(openedAfter, pathAfter)) {
+            throw new Error(`Store changed while it was being backed up: ${filePath}`);
+        }
+    } finally {
+        if (backupDescriptor !== undefined) {
+            try { fs.closeSync(backupDescriptor); } catch {}
+        }
+        fs.closeSync(sourceDescriptor);
+    }
+}
+
 function writeFileAtomicSync(filePath, contents, options = {}) {
     const parent = path.dirname(filePath);
     fs.mkdirSync(parent, { recursive: true });
@@ -30,14 +90,7 @@ function writeFileAtomicSync(filePath, contents, options = {}) {
 
         if (options.backup !== false && fs.existsSync(filePath)) {
             backupTempPath = temporaryName(backupPath);
-            const sourceMode = fs.statSync(filePath).mode & 0o777;
-            const backupDescriptor = fs.openSync(backupTempPath, 'wx', sourceMode);
-            try {
-                fs.writeFileSync(backupDescriptor, fs.readFileSync(filePath));
-                fs.fsyncSync(backupDescriptor);
-            } finally {
-                fs.closeSync(backupDescriptor);
-            }
+            copyStoreBackup(filePath, backupTempPath);
             fs.renameSync(backupTempPath, backupPath);
             backupTempPath = null;
         }

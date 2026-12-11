@@ -70,6 +70,20 @@ describe('AtomicStore', () => {
         expect(() => readJsonSync(file)).toThrow(/size limit/);
     });
 
+    it('refuses to replace a linked store through the backup path', () => {
+        if (process.platform === 'win32') return;
+        const root = fs.mkdtempSync(path.join(os.tmpdir(), 'deltamod-store-test-'));
+        temporaryDirectories.push(root);
+        const outside = path.join(root, 'outside.json');
+        const file = path.join(root, 'store.json');
+        fs.writeFileSync(outside, '{"outside":true}\n');
+        fs.symlinkSync(outside, file);
+
+        expect(() => writeJsonAtomicSync(file, { version: 2 })).toThrow(/linked store/);
+        expect(fs.readFileSync(outside, 'utf8')).toBe('{"outside":true}\n');
+        expect(fs.lstatSync(file).isSymbolicLink()).toBe(true);
+    });
+
     it('replaces a linked backup path instead of writing through it', () => {
         if (process.platform === 'win32') return;
         const root = fs.mkdtempSync(path.join(os.tmpdir(), 'deltamod-store-test-'));
