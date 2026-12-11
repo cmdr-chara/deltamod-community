@@ -196,15 +196,19 @@ fn stage_and_publish(
     staging: &Path,
     root: &Path,
 ) -> Result<(), String> {
+    let copy_root = source.canonicalize().map_err(|_| error::internal())?;
     for relative in files {
-        let from = source.join(relative);
         let to = staging.join(relative);
         fs::create_dir_all(to.parent().ok_or_else(error::internal)?)
             .map_err(|_| error::internal())?;
-        let copied = fs::copy(&from, &to).map_err(|_| error::internal())?;
-        if copied != fs::metadata(&from).map_err(|_| error::internal())?.len()
-            || !is_game_data_file(&to)
-        {
+        deltamod_tools_runtime::copy_relative_regular_file_verified(
+            &copy_root,
+            Path::new(relative),
+            &to,
+            MAX_REFERENCE_FILE_BYTES,
+        )
+        .map_err(|_| error::internal())?;
+        if !is_game_data_file(&to) {
             return Err(error::internal());
         }
     }
@@ -364,6 +368,27 @@ mod tests {
             present_files(&dir),
             ["data.win", "chapter3_windows/data.win"]
         );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn publishing_rejects_hardlinked_reference_files() {
+        let dir = std::env::temp_dir().join(format!("deltamod-ref-{}", uuid::Uuid::new_v4()));
+        let source = dir.join("windows");
+        let root = dir.join("reference-files/toby.deltarune");
+        data_file(&source.join("data.win"), b"root");
+        fs::create_dir_all(source.join("chapter1_windows")).unwrap();
+        fs::hard_link(
+            source.join("data.win"),
+            source.join("chapter1_windows/data.win"),
+        )
+        .unwrap();
+        let files = present_files(&source);
+        assert!(
+            stage_and_publish(&source, &files, &dir.join("reference-files/.stage"), &root).is_err()
+        );
+        assert!(!root.exists());
         let _ = fs::remove_dir_all(dir);
     }
 
