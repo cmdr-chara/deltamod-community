@@ -71,9 +71,22 @@ pub(crate) fn active_game_id(state: &AppState) -> Option<String> {
         .map(str::to_owned)
 }
 
+fn valid_game_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && !id.starts_with('.')
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
+}
+
 fn game_name(state: &AppState, id: &str) -> String {
-    let path = state._assets.app.join("games").join(format!("{id}.json"));
-    fs::read(path)
+    if !valid_game_id(id) {
+        return id.to_owned();
+    }
+    let root = state._assets.app.join("games");
+    let file_name = format!("{id}.json");
+    deltamod_tools_runtime::read_relative_regular_file(&root, Path::new(&file_name), 64 * 1024)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
         .and_then(|game| game.get("name").and_then(Value::as_str).map(str::to_owned))
@@ -98,9 +111,14 @@ fn packaged_themes(root: &Path) -> Result<Vec<Value>, String> {
         {
             continue;
         }
-        let mut theme: Value =
-            serde_json::from_slice(&fs::read(&path).map_err(|_| error::internal())?)
-                .map_err(|_| error::internal())?;
+        let file_name = entry.file_name();
+        let bytes = deltamod_tools_runtime::read_relative_regular_file(
+            &data_root,
+            Path::new(&file_name),
+            256 * 1024,
+        )
+        .map_err(|_| error::internal())?;
+        let mut theme: Value = serde_json::from_slice(&bytes).map_err(|_| error::internal())?;
         let id = theme.get("id").and_then(Value::as_str).unwrap_or_default();
         if id.is_empty() || id.len() > 64 {
             return Err(error::internal());
@@ -166,9 +184,8 @@ fn active_theme_path(state: &AppState) -> std::path::PathBuf {
 }
 
 fn active_theme_id(state: &AppState) -> String {
-    fs::read(active_theme_path(state))
+    deltamod_storage_domain::load_strict_json::<Value>(&active_theme_path(state))
         .ok()
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
         .and_then(|value| value.get("id").and_then(Value::as_str).map(str::to_owned))
         .unwrap_or_else(|| "base".to_owned())
 }
@@ -229,12 +246,14 @@ fn legacy_variants(manifest: &toml::Value) -> Value {
 
 fn selected_packet_variant(root: &Path) -> Option<String> {
     let root = PreflightTransactionRoot::open(root).ok()?;
-    let marker = root.inspect(&variant_relative_path("__variant")?).ok()?;
-    let metadata = fs::symlink_metadata(&marker).ok()?;
-    if !metadata.is_file() || metadata.len() > 4096 {
-        return None;
-    }
-    let selected = fs::read_to_string(marker).ok()?.trim().to_owned();
+    let _marker = root.inspect(&variant_relative_path("__variant")?).ok()?;
+    let bytes = deltamod_tools_runtime::read_relative_regular_file(
+        root.canonical_path(),
+        Path::new("__variant"),
+        4096,
+    )
+    .ok()?;
+    let selected = String::from_utf8(bytes).ok()?.trim().to_owned();
     variant_relative_path(&selected)?;
     Some(selected)
 }
@@ -1429,6 +1448,62 @@ gamebanana_model = "Mod"
             );
             assert_eq!(dispatch(&state, "getTheme", &[]).unwrap(), Some(json!(id)));
         }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn game_name_does_not_escape_the_packaged_games_root() {
+        let (state, root) = state();
+        fs::write(root.join("escape.json"), r#"{"name":"escaped"}"#).unwrap();
+        assert_eq!(game_name(&state, "../escape"), "../escape");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn active_theme_link_is_not_followed() {
+        let (state, root) = state();
+        let external = root.join("external-theme.json");
+        fs::write(&external, r#"{"id":"external"}"#).unwrap();
+        std::os::unix::fs::symlink(&external, active_theme_path(&state)).unwrap();
+        assert_eq!(active_theme_id(&state), "base");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hardlinked_packaged_theme_is_rejected() {
+        let root = std::env::temp_dir().join(format!(
+            "deltamod-theme-package-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let data = root.join("data");
+        fs::create_dir_all(&data).unwrap();
+        let shared = root.join("shared.theme.json");
+        fs::write(&shared, r#"{"id":"shared","name":"Shared"}"#).unwrap();
+        fs::hard_link(&shared, data.join("shared.theme.json")).unwrap();
+        assert!(packaged_themes(&root).is_err());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hardlinked_variant_marker_is_not_read() {
+        let root = std::env::temp_dir().join(format!(
+            "deltamod-variant-marker-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let shared = root.join("shared-variant");
+        fs::write(&shared, "modding.xml").unwrap();
+        fs::hard_link(&shared, root.join("__variant")).unwrap();
+        assert_eq!(selected_packet_variant(&root), None);
         let _ = fs::remove_dir_all(root);
     }
 
