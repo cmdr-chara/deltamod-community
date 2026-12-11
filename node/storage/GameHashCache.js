@@ -6,17 +6,83 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { resolveWithin } = require('../security/PathSecurity');
-const { readJsonSync, writeJsonAtomicSync } = require('./AtomicStore');
+const { parseLegacyJson, writeJsonAtomicSync } = require('./AtomicStore');
 
 const SCHEMA_VERSION = 1;
+const MAX_HASH_CACHE_BYTES = 64 * 1024 * 1024;
 
 function emptyCache() {
     return { schemaVersion: SCHEMA_VERSION, entries: {} };
 }
 
+function cacheMetadataChanged(before, after) {
+    return before.size !== after.size
+        || before.mtimeMs !== after.mtimeMs
+        || before.dev !== after.dev
+        || before.ino !== after.ino;
+}
+
+function readHashCacheText(cachePath) {
+    let before;
+    try {
+        before = fs.lstatSync(cachePath);
+    } catch {
+        return null;
+    }
+    if (!before.isFile() || before.isSymbolicLink() || before.size > MAX_HASH_CACHE_BYTES) {
+        return null;
+    }
+
+    let descriptor;
+    try {
+        descriptor = fs.openSync(cachePath, 'r');
+    } catch {
+        return null;
+    }
+    try {
+        const openedBefore = fs.fstatSync(descriptor);
+        if (!openedBefore.isFile() || cacheMetadataChanged(before, openedBefore)) return null;
+        const size = openedBefore.size;
+        const buffer = Buffer.allocUnsafe(Math.max(1, size));
+        let bytesReadTotal = 0;
+        while (bytesReadTotal < size) {
+            const bytesRead = fs.readSync(descriptor, buffer, bytesReadTotal, size - bytesReadTotal, null);
+            if (bytesRead === 0) break;
+            bytesReadTotal += bytesRead;
+        }
+        if (bytesReadTotal !== size) return null;
+        const openedAfter = fs.fstatSync(descriptor);
+        const after = fs.lstatSync(cachePath);
+        if (cacheMetadataChanged(openedBefore, openedAfter) || cacheMetadataChanged(openedAfter, after)) {
+            return null;
+        }
+        return new TextDecoder('utf8', { fatal: true }).decode(buffer.subarray(0, bytesReadTotal));
+    } catch {
+        return null;
+    } finally {
+        fs.closeSync(descriptor);
+    }
+}
+
+function validCacheEntries(entries) {
+    if (!entries || typeof entries !== 'object' || Array.isArray(entries)) return false;
+    return Object.values(entries).every(entry => entry
+        && typeof entry === 'object'
+        && !Array.isArray(entry)
+        && typeof entry.signature === 'string'
+        && typeof entry.sha256 === 'string');
+}
+
 function loadHashCache(cachePath) {
-    const cache = readJsonSync(cachePath, null);
-    if (!cache || cache.schemaVersion !== SCHEMA_VERSION || typeof cache.entries !== 'object') {
+    const text = readHashCacheText(cachePath);
+    if (text === null) return emptyCache();
+    let cache;
+    try {
+        cache = parseLegacyJson(text);
+    } catch {
+        return emptyCache();
+    }
+    if (!cache || cache.schemaVersion !== SCHEMA_VERSION || !validCacheEntries(cache.entries)) {
         return emptyCache();
     }
     return cache;

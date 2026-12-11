@@ -108,5 +108,6 @@ function readJsonSync(filePath, fallback = null) {
 module.exports = {
     writeFileAtomicSync,
     writeJsonAtomicSync,
-    readJsonSync
+    readJsonSync,
+    parseLegacyJson
 };

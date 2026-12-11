@@ -47,6 +47,24 @@ describe('Community game hash cache', () => {
         expect(() => listGameFiles(data.game, { readdirSync })).toThrow(/directory changed/i);
     });
 
+    it('ignores linked, oversized, or malformed hash caches', () => {
+        const data = fixture();
+        fs.mkdirSync(path.dirname(data.cachePath), { recursive: true });
+        const outside = path.join(data.root, 'outside-cache.json');
+        fs.writeFileSync(outside, JSON.stringify({ schemaVersion: 1, entries: {} }));
+        fs.symlinkSync(outside, data.cachePath);
+        expect(loadHashCache(data.cachePath)).toEqual(emptyCache());
+        fs.rmSync(data.cachePath);
+
+        const oversized = path.join(data.root, 'oversized-cache.json');
+        fs.writeFileSync(oversized, Buffer.alloc(64 * 1024 * 1024 + 1, 32));
+        expect(loadHashCache(oversized)).toEqual(emptyCache());
+
+        const malformed = path.join(data.root, 'malformed-cache.json');
+        fs.writeFileSync(malformed, JSON.stringify({ schemaVersion: 1, entries: null }));
+        expect(loadHashCache(malformed)).toEqual(emptyCache());
+    });
+
     it('stores hashes in the Community profile instead of beside game files', () => {
         const data = fixture();
         const cache = emptyCache();
