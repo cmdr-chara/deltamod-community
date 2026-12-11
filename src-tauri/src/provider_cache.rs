@@ -5,7 +5,6 @@ use sha2::{Digest, Sha256};
 use std::{
     fmt::Write as _,
     fs,
-    io::Write,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -86,7 +85,14 @@ impl ProviderCatalogCache {
         {
             return None;
         }
-        let mut entry: CatalogCacheEntry = serde_json::from_slice(&fs::read(&path).ok()?).ok()?;
+        let file_name = path.file_name()?;
+        let bytes = deltamod_tools_runtime::read_relative_regular_file(
+            &self.root,
+            Path::new(file_name),
+            MAX_CATALOG_ENTRY_BYTES,
+        )
+        .ok()?;
+        let mut entry: CatalogCacheEntry = serde_json::from_slice(&bytes).ok()?;
         if entry.schema_version != CACHE_SCHEMA_VERSION
             || entry.request_key != request_key
             || !entry.result.is_object()
@@ -154,27 +160,7 @@ impl ProviderCatalogCache {
         if bytes.is_empty() || bytes.len() as u64 > MAX_CATALOG_ENTRY_BYTES {
             return Err(());
         }
-        let temp = self
-            .root
-            .join(format!(".catalog-{}-{}.tmp", std::process::id(), now_ms()));
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)
-            .map_err(|_| ())?;
-        let result = (|| {
-            file.write_all(&bytes).map_err(|_| ())?;
-            file.sync_all().map_err(|_| ())?;
-            drop(file);
-            if path.exists() {
-                fs::remove_file(path).map_err(|_| ())?;
-            }
-            fs::rename(&temp, path).map_err(|_| ())
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(temp);
-        }
-        result
+        deltamod_storage_domain::atomic_write_bytes(path, &bytes, false).map_err(|_| ())
     }
 
     fn prune(&self) {
@@ -208,7 +194,17 @@ impl ProviderCatalogCache {
                 {
                     return None;
                 }
-                let accessed = serde_json::from_slice::<CatalogCacheEntry>(&fs::read(&path).ok()?)
+                let accessed = path
+                    .file_name()
+                    .and_then(|name| {
+                        deltamod_tools_runtime::read_relative_regular_file(
+                            &self.root,
+                            Path::new(name),
+                            MAX_CATALOG_ENTRY_BYTES,
+                        )
+                        .ok()
+                    })
+                    .and_then(|bytes| serde_json::from_slice::<CatalogCacheEntry>(&bytes).ok())
                     .map(|entry| entry.last_accessed_at_ms)
                     .unwrap_or(0);
                 Some((accessed, metadata.len(), path))
@@ -280,6 +276,49 @@ mod tests {
         assert!(cache.usage_bytes() > 0);
         assert!(cache.clear_redownloadable().unwrap() > 0);
         assert_eq!(cache.usage_bytes(), 0);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_cache_entries_are_ignored_and_not_overwritten() {
+        let root = std::env::temp_dir().join(format!(
+            "deltamod-provider-cache-links-{}-{}",
+            std::process::id(),
+            super::now_ms()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut cache = ProviderCatalogCache::open(&root).unwrap();
+        let key = ProviderCatalogCache::request_key(&["nexus", "deltarune"]);
+        let entry_path = cache.entry_path(&key).unwrap();
+        let external = root.join("external.json");
+        std::fs::write(&external, br#"{"keep":true}"#).unwrap();
+        std::os::unix::fs::symlink(&external, &entry_path).unwrap();
+
+        assert!(cache.get(&key).is_none());
+        assert!(cache.put(&key, &json!({"items":[]})).is_err());
+        assert_eq!(std::fs::read(&external).unwrap(), br#"{"keep":true}"#);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hardlinked_cache_entries_are_ignored() {
+        let root = std::env::temp_dir().join(format!(
+            "deltamod-provider-cache-hardlinks-{}-{}",
+            std::process::id(),
+            super::now_ms()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut cache = ProviderCatalogCache::open(&root).unwrap();
+        let key = ProviderCatalogCache::request_key(&["nexus", "deltarune"]);
+        cache.put(&key, &json!({"items":[]})).unwrap();
+        let entry_path = cache.entry_path(&key).unwrap();
+        let shared = root.join("shared.json");
+        std::fs::rename(&entry_path, &shared).unwrap();
+        std::fs::hard_link(&shared, &entry_path).unwrap();
+
+        assert!(cache.get(&key).is_none());
         std::fs::remove_dir_all(root).unwrap();
     }
 
