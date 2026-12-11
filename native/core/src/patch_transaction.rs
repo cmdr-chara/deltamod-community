@@ -175,6 +175,14 @@ fn sync_parent(_path: &Path) -> Result<(), TransactionError> {
     Ok(())
 }
 
+fn object_exists(path: &Path) -> Result<bool, TransactionError> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(TransactionError::Io(error)),
+    }
+}
+
 fn read_journal_file(path: &Path) -> Result<Journal, TransactionError> {
     let metadata = fs::symlink_metadata(path)?;
     if !metadata.is_file() || metadata.file_type().is_symlink() {
@@ -185,8 +193,8 @@ fn read_journal_file(path: &Path) -> Result<Journal, TransactionError> {
 
 pub fn load_journal(path: &Path) -> Result<Option<Journal>, TransactionError> {
     let backup = journal_backup_path(path);
-    if !path.exists() {
-        if !backup.exists() {
+    if !object_exists(path)? {
+        if !object_exists(&backup)? {
             return Ok(None);
         }
         let metadata = fs::symlink_metadata(&backup)?;
@@ -197,7 +205,7 @@ pub fn load_journal(path: &Path) -> Result<Option<Journal>, TransactionError> {
         sync_parent(path)?;
     }
     let journal = read_journal_file(path)?;
-    if backup.exists() {
+    if object_exists(&backup)? {
         let _ = fs::remove_file(&backup);
         let _ = sync_parent(path);
     }
@@ -217,12 +225,12 @@ pub fn write_journal(path: &Path, journal: &Journal) -> Result<(), TransactionEr
     file.sync_all()?;
     drop(file);
 
-    if !path.exists() && backup.exists() {
+    if !object_exists(path)? && object_exists(&backup)? {
         fs::rename(&backup, path)?;
         sync_parent(path)?;
     }
 
-    if !path.exists() {
+    if !object_exists(path)? {
         fs::rename(&temp, path)?;
         if let Err(error) = sync_parent(path) {
             let _ = fs::remove_file(path);
@@ -232,7 +240,7 @@ pub fn write_journal(path: &Path, journal: &Journal) -> Result<(), TransactionEr
         return Ok(());
     }
 
-    if backup.exists() {
+    if object_exists(&backup)? {
         fs::remove_file(&backup)?;
     }
     fs::rename(path, &backup)?;
@@ -383,7 +391,7 @@ pub fn restore(
     }
     fs::remove_dir_all(&backup_root).ok();
     let fallback = journal_backup_path(journal_path);
-    if fallback.exists() {
+    if object_exists(&fallback)? {
         fs::remove_file(&fallback)?;
     }
     fs::remove_file(journal_path)?;
@@ -468,5 +476,16 @@ mod tests {
             .unwrap()
             .file_type()
             .is_symlink());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_primary_journal_is_invalid_not_missing() {
+        let root = tempfile::tempdir().unwrap();
+        let journal_path = root.path().join(".deltamod-community-patch-journal.json");
+        std::os::unix::fs::symlink(root.path().join("missing-journal"), &journal_path).unwrap();
+
+        let error = load_journal(&journal_path).unwrap_err();
+        assert!(matches!(error, TransactionError::Invalid));
     }
 }

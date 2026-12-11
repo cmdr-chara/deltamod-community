@@ -698,6 +698,13 @@ describe('patch planning', () => {
         expect(fs.existsSync(path.join(data.game, '.deltamod-community-patch-journal.json'))).toBe(false);
     });
 
+    it('rejects a linked primary journal instead of treating recovery as absent', () => {
+        const data = fixture();
+        fs.symlinkSync(path.join(data.root, 'missing-journal'), path.join(data.game, '.deltamod-community-patch-journal.json'));
+
+        expect(() => restore(data.game)).toThrow(/journal is invalid/i);
+    });
+
     it('recovers a durable journal backup when the primary journal is missing', () => {
         const data = fixture();
         const target = path.join(data.game, 'data', 'target.txt');

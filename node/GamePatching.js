@@ -598,6 +598,10 @@ function sha256File(filePath) {
     return hasher.digest('hex');
 }
 
+function journalObjectExists(filePath) {
+    return lstatOrNull(filePath) !== null;
+}
+
 function journalPrimaryPath(gamePath) {
     return path.join(gamePath, JOURNAL_NAME);
 }
@@ -633,13 +637,13 @@ function writeJournalSync(filePath, journal) {
         fs.closeSync(descriptor);
     }
 
-    if (!fs.existsSync(filePath) && fs.existsSync(backup)) {
+    if (!journalObjectExists(filePath) && journalObjectExists(backup)) {
         regularJournalFile(backup);
         fs.renameSync(backup, filePath);
         syncParentDirectorySync(filePath);
     }
 
-    if (!fs.existsSync(filePath)) {
+    if (!journalObjectExists(filePath)) {
         fs.renameSync(temporary, filePath);
         try {
             syncParentDirectorySync(filePath);
@@ -679,15 +683,15 @@ function writeJournalSync(filePath, journal) {
 function loadJournal(gamePath) {
     const filePath = journalPrimaryPath(gamePath);
     const backup = `${filePath}.bak`;
-    if (!fs.existsSync(filePath)) {
-        if (!fs.existsSync(backup)) return undefined;
+    if (!journalObjectExists(filePath)) {
+        if (!journalObjectExists(backup)) return undefined;
         regularJournalFile(backup);
         fs.renameSync(backup, filePath);
         syncParentDirectorySync(filePath);
     }
     regularJournalFile(filePath);
     const journal = readJsonSync(filePath);
-    if (fs.existsSync(backup)) {
+    if (journalObjectExists(backup)) {
         fs.rmSync(backup, { force: true });
         try { syncParentDirectorySync(filePath); } catch {}
     }
