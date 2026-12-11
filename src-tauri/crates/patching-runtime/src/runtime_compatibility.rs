@@ -394,7 +394,11 @@ impl Runtime {
             for patch in &patches {
                 verify_approved_source(patch)?;
             }
-            let base = staging::base_file(self, &patch.candidate)
+            let base_candidate = patches
+                .iter()
+                .find(|patch| patch.candidate.patch_type == PatchType::Xdelta)
+                .unwrap_or(patch);
+            let base = staging::base_file(self, &base_candidate.candidate)
                 .map_err(|error| Error::Staging(error.to_string()))?;
             backup_target(plan, patch, journal_path, journal)?;
             let backup_root = plan

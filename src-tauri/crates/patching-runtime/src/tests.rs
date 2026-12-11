@@ -610,6 +610,57 @@ fn main() {
 }
 
 #[test]
+fn legacy_mixed_merge_group_with_xdelta_requires_a_reference_base() {
+    let root = tempfile::tempdir().unwrap();
+    let game = root.path().join("game");
+    let target = game.join("DELTARUNE.app/Contents/Resources/chapter1_mac/game.ios");
+    let mods = root.path().join("mods");
+    let packet = mods.join("one");
+    let tool_dir = root.path().join("tools/g3mtool/linux-x64");
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    fs::create_dir_all(&packet).unwrap();
+    fs::create_dir_all(&tool_dir).unwrap();
+    fs::write(&target, b"mac-native").unwrap();
+    fs::write(packet.join("patch.g3mpatch"), b"resource patch").unwrap();
+    fs::write(packet.join("patch.xdelta"), b"binary patch").unwrap();
+    fs::write(packet.join("__deltaID.json"), r#"{"uniqueId":"id"}"#).unwrap();
+    fs::write(
+        packet.join("meta.toml"),
+        "[metadata]
+name='Test'
+",
+    )
+    .unwrap();
+    fs::write(
+        packet.join("modding.xml"),
+        r#"<root><patch type="g3mpatch" patch="patch.g3mpatch" to="chapter1_windows/data.win"/><patch type="xdelta" patch="patch.xdelta" to="chapter1_windows/data.win"/></root>"#,
+    )
+    .unwrap();
+    fs::write(tool_dir.join("G3MTool"), b"not executed").unwrap();
+
+    let runtime = Runtime {
+        game_root: game,
+        mod_root: mods,
+        tools_root: root.path().join("tools"),
+        hash_cache_path: root.path().join("hash.json"),
+        reference_root: None,
+        platform: PatchPlatform::Darwin,
+        platform_name: "linux".into(),
+        arch: "x64".into(),
+        definition: PlatformDefinition {
+            data_files: vec!["game.ios".into()],
+            patch_layout: "deltarune-mac-resources".into(),
+            content_root: Some("DELTARUNE.app/Contents/Resources".into()),
+        },
+    };
+    let error = runtime
+        .patch(&["id".into()], "patch-mixed", |_| {}, || false)
+        .unwrap_err();
+    assert!(matches!(error, Error::Staging(_)));
+    assert_eq!(fs::read(&target).unwrap(), b"mac-native");
+}
+
+#[test]
 fn tauri_compatibility_path_publishes_only_verified_staged_output() {
     let root = tempfile::tempdir().unwrap();
     let game = root.path().join("game");

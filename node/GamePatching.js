@@ -398,7 +398,7 @@ function resolveMergeBase(group, options, snapshots, snapshotted) {
         }
     }
 
-    if (first.type === 'g3mpatch') return { kind: 'native-fallback' };
+    if (group.patches.every(patch => patch.type === 'g3mpatch')) return { kind: 'native-fallback' };
     throw new Error(`Windows reference data file for "${first.to}" is unavailable.`);
 }
 

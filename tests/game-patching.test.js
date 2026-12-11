@@ -443,6 +443,32 @@ describe('patch planning', () => {
         expect(fs.readFileSync(target, 'utf8')).toBe('native-original');
     });
 
+    it('requires a Windows reference when any grouped merge patch is xdelta', async () => {
+        const data = fixture();
+        fs.mkdirSync(path.join(data.game, 'assets'), { recursive: true });
+        const target = path.join(data.game, 'assets', 'game.unx');
+        fs.writeFileSync(target, 'native-original');
+        fs.writeFileSync(path.join(data.mod, 'files', 'binary.xdelta'), 'binary patch');
+        fs.writeFileSync(path.join(data.mod, 'modding.xml'), [
+            '<root>',
+            '<patch type="g3mpatch" patch="files/replacement.txt" to="data.win"/>',
+            '<patch type="xdelta" patch="files/binary.xdelta" to="data.win"/>',
+            '</root>'
+        ].join(''));
+        const spawnImpl = vi.fn();
+
+        const result = await startGamePatch(data.game, data.mods, ['example-id'], null, null, {
+            mapPatchTarget: value => value === 'data.win' ? 'assets/game.unx' : value,
+            patcherPath: process.execPath,
+            spawnImpl
+        });
+
+        expect(result.patched).toBe(false);
+        expect(result.log).toMatch(/windows reference.*unavailable/i);
+        expect(spawnImpl).not.toHaveBeenCalled();
+        expect(fs.readFileSync(target, 'utf8')).toBe('native-original');
+    });
+
     it('uses the native data file as an explicit g3mpatch fallback base', async () => {
         const data = fixture();
         fs.mkdirSync(path.join(data.game, 'assets'), { recursive: true });
