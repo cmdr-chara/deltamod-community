@@ -456,7 +456,7 @@ fn packaged_game_download_catalog(
 ) -> Result<GameDownloadCatalog, &'static str> {
     let root = resources.join("games");
     let mut values = Vec::new();
-    for entry in fs::read_dir(root).map_err(|_| "packaged game catalog unavailable")? {
+    for entry in fs::read_dir(&root).map_err(|_| "packaged game catalog unavailable")? {
         let path = entry
             .map_err(|_| "packaged game catalog unavailable")?
             .path();
@@ -469,12 +469,17 @@ fn packaged_game_download_catalog(
         {
             return Err("packaged game catalog unavailable");
         }
-        values.push(
-            serde_json::from_slice(
-                &fs::read(path).map_err(|_| "packaged game catalog unavailable")?,
-            )
-            .map_err(|_| "packaged game catalog unavailable")?,
-        );
+        let file_name = path
+            .file_name()
+            .ok_or("packaged game catalog unavailable")?;
+        let bytes = deltamod_tools_runtime::read_relative_regular_file(
+            &root,
+            Path::new(file_name),
+            1024 * 1024,
+        )
+        .map_err(|_| "packaged game catalog unavailable")?;
+        values
+            .push(serde_json::from_slice(&bytes).map_err(|_| "packaged game catalog unavailable")?);
     }
     GameDownloadCatalog::from_legacy_values(&values)
         .map_err(|_| "packaged game catalog unavailable")
@@ -498,9 +503,14 @@ fn packaged_butler(
     if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() > 16 * 1024 {
         return Err("butler unavailable");
     }
+    let bytes = deltamod_tools_runtime::read_relative_regular_file(
+        &root,
+        Path::new("provenance.json"),
+        16 * 1024,
+    )
+    .map_err(|_| "butler unavailable")?;
     let provenance: ButlerProvenance =
-        serde_json::from_slice(&fs::read(provenance_path).map_err(|_| "butler unavailable")?)
-            .map_err(|_| "butler unavailable")?;
+        serde_json::from_slice(&bytes).map_err(|_| "butler unavailable")?;
     if provenance.version != "15.30.0"
         || provenance.executable.contains(['/', '\\'])
         || provenance.executable.is_empty()
@@ -755,6 +765,49 @@ mod state_tests {
         fs::rename(packet.join("__deltaID.json"), &shared).unwrap();
         fs::hard_link(&shared, packet.join("__deltaID.json")).unwrap();
         assert!(index_mod_images(&roots).is_empty());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn packaged_catalog_rejects_hardlinked_game_json() {
+        let root = test_root("catalog-json");
+        let resources = root.join("resources");
+        let games = resources.join("games");
+        fs::create_dir_all(&games).unwrap();
+        let content =
+            br#"{"id":"test.game","name":"Test","exeName":"test.exe","availableFeatures":[]}"#;
+        let target = games.join("test.game.json");
+        fs::write(&target, content).unwrap();
+        assert!(packaged_game_download_catalog(&resources).is_ok());
+
+        let shared = root.join("shared-game.json");
+        fs::rename(&target, &shared).unwrap();
+        fs::hard_link(&shared, &target).unwrap();
+        assert!(packaged_game_download_catalog(&resources).is_err());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn butler_provenance_rejects_hardlinked_manifest_files() {
+        let root = test_root("butler-provenance");
+        let resources = root.join("resources");
+        let data_root = root.join("data");
+        let butler_root = resources.join("third-party").join("butler");
+        fs::create_dir_all(&butler_root).unwrap();
+        fs::write(butler_root.join("butler"), b"fixture butler executable").unwrap();
+        let digest = deltamod_tools_runtime::sha256_file(&butler_root.join("butler")).unwrap();
+        let provenance =
+            format!(r#"{{"version":"15.30.0","executable":"butler","sha256":"{digest}"}}"#);
+        let target = butler_root.join("provenance.json");
+        fs::write(&target, &provenance).unwrap();
+        assert!(packaged_butler(&resources, &data_root).is_ok());
+
+        let shared = root.join("shared-provenance.json");
+        fs::rename(&target, &shared).unwrap();
+        fs::hard_link(&shared, &target).unwrap();
+        assert!(packaged_butler(&resources, &data_root).is_err());
         let _ = fs::remove_dir_all(root);
     }
 }
