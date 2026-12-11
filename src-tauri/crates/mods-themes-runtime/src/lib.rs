@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 use deltamod_mods_themes_domain as domain;
+use deltamod_storage_domain::StorageError;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -45,6 +46,20 @@ fn io_at(path: &Path, source: io::Error) -> RuntimeError {
     RuntimeError::Io {
         path: path.to_path_buf(),
         source,
+    }
+}
+
+fn storage_at(path: &Path, error: StorageError) -> RuntimeError {
+    match error {
+        StorageError::Io(source) => io_at(path, source),
+        StorageError::Json(source) => RuntimeError::Json {
+            path: path.to_path_buf(),
+            source,
+        },
+        other => RuntimeError::Invalid(format!(
+            "storage operation failed at {}: {other}",
+            path.display()
+        )),
     }
 }
 
@@ -200,29 +215,15 @@ fn atomic_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
         .parent()
         .ok_or_else(|| RuntimeError::Invalid("JSON path has no parent".into()))?;
     ensure_safe_dir(parent)?;
-    let tmp = parent.join(format!(
-        ".{}.tmp",
-        path.file_name().and_then(|n| n.to_str()).unwrap_or("state")
-    ));
     let bytes = serde_json::to_vec_pretty(value).map_err(|e| RuntimeError::Json {
         path: path.to_path_buf(),
         source: e,
     })?;
-    {
-        let mut f = fs::File::create(&tmp).map_err(|e| io_at(&tmp, e))?;
-        use std::io::Write;
-        f.write_all(&bytes).map_err(|e| io_at(&tmp, e))?;
-        f.sync_all().map_err(|e| io_at(&tmp, e))?;
-    }
-    fs::rename(&tmp, path).map_err(|e| io_at(path, e))?;
-    Ok(())
+    deltamod_storage_domain::atomic_write_bytes(path, &bytes, false)
+        .map_err(|e| storage_at(path, e))
 }
 fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T> {
-    let bytes = fs::read(path).map_err(|e| io_at(path, e))?;
-    serde_json::from_slice(&bytes).map_err(|e| RuntimeError::Json {
-        path: path.to_path_buf(),
-        source: e,
-    })
+    deltamod_storage_domain::load_strict_json(path).map_err(|e| storage_at(path, e))
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -456,14 +457,29 @@ impl ModService {
         Ok(destination)
     }
 }
-fn read_optional_state(path: &Path) -> Result<EnabledState> {
-    if !path.exists() {
-        return Ok(EnabledState {
-            enabled: Vec::new(),
-            selected_variants: BTreeMap::new(),
-        });
+fn storage_not_found(error: &RuntimeError) -> bool {
+    matches!(
+        error,
+        RuntimeError::Io { source, .. } if source.kind() == io::ErrorKind::NotFound
+    )
+}
+
+fn read_json_or_default<T: for<'de> Deserialize<'de>>(
+    path: &Path,
+    default: impl FnOnce() -> T,
+) -> Result<T> {
+    match read_json(path) {
+        Ok(value) => Ok(value),
+        Err(error) if storage_not_found(&error) => Ok(default()),
+        Err(error) => Err(error),
     }
-    read_json(path)
+}
+
+fn read_optional_state(path: &Path) -> Result<EnabledState> {
+    read_json_or_default(path, || EnabledState {
+        enabled: Vec::new(),
+        selected_variants: BTreeMap::new(),
+    })
 }
 
 trait PlanPath {
@@ -694,11 +710,7 @@ fn validate_flag(s: &str) -> Result<()> {
     }
 }
 fn read_optional<T: Default + for<'de> Deserialize<'de>>(p: &Path) -> Result<T> {
-    if !p.exists() {
-        Ok(T::default())
-    } else {
-        read_json(p)
-    }
+    read_json_or_default(p, T::default)
 }
 
 #[derive(Clone)]
@@ -708,10 +720,7 @@ pub struct SharedService {
 impl SharedService {
     pub fn get(&self) -> Result<Value> {
         let p = self.runtime.inner.config.data_root.join("shared.json");
-        if !p.exists() {
-            return Ok(json!([]));
-        }
-        read_json(&p)
+        read_json_or_default(&p, || json!([]))
     }
     pub fn set(&self, value: Value) -> Result<()> {
         let p = self.runtime.inner.config.data_root.join("shared.json");
@@ -759,10 +768,7 @@ pub struct SponsorService {
 impl SponsorService {
     pub fn list(&self) -> Result<Value> {
         let p = self.runtime.inner.config.data_root.join("sponsors.json");
-        if !p.exists() {
-            return Ok(json!([]));
-        }
-        read_json(&p)
+        read_json_or_default(&p, || json!([]))
     }
     pub fn set(&self, value: Value) -> Result<()> {
         let p = self.runtime.inner.config.data_root.join("sponsors.json");
@@ -884,6 +890,16 @@ mod tests {
         assert!(!marked.exists());
         assert!(r.mods().remove_legacy_folder("../outside").is_err());
     }
+    #[cfg(unix)]
+    #[test]
+    fn broken_optional_state_link_is_not_treated_as_empty() {
+        let r = rt();
+        let missing = r.inner.config.data_root.join("missing-target.json");
+        let linked = r.inner.config.data_root.join("shared.json");
+        std::os::unix::fs::symlink(&missing, &linked).unwrap();
+        assert!(r.shared().get().is_err());
+    }
+
     #[test]
     fn symlink_is_rejected() {
         let r = rt();

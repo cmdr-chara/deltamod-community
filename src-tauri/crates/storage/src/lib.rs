@@ -260,7 +260,7 @@ pub struct ProfileStore {
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
-pub fn load_json<T: DeserializeOwned>(path: &Path) -> Result<T, StorageError> {
+fn read_storage_json(path: &Path) -> Result<Vec<u8>, StorageError> {
     // Preserve the ordinary NotFound error for callers treating missing state
     // as first run, while links, hardlinks and oversized records fail closed.
     let absolute = absolute_storage_path(path)?;
@@ -268,11 +268,19 @@ pub fn load_json<T: DeserializeOwned>(path: &Path) -> Result<T, StorageError> {
     fs::symlink_metadata(path)?;
     let parent = storage_parent(path)?;
     let name = Path::new(path.file_name().unwrap());
-    parse_legacy_json(&read_relative_regular_file(
+    Ok(read_relative_regular_file(
         parent,
         name,
         MAX_STORED_JSON_BYTES,
     )?)
+}
+
+pub fn load_json<T: DeserializeOwned>(path: &Path) -> Result<T, StorageError> {
+    parse_legacy_json(&read_storage_json(path)?)
+}
+
+pub fn load_strict_json<T: DeserializeOwned>(path: &Path) -> Result<T, StorageError> {
+    Ok(serde_json::from_slice(&read_storage_json(path)?)?)
 }
 pub fn save_json<T: Serialize>(path: &Path, value: &T, backup: bool) -> Result<(), StorageError> {
     atomic_write_json(path, value, backup)
@@ -436,6 +444,23 @@ mod tests {
         let x: Value = parse_legacy_json(br#"{"a":1}## trailing"#).unwrap();
         assert_eq!(x["a"], 1);
         assert!(parse_legacy_json::<Value>(b"{").is_err());
+    }
+    #[test]
+    fn strict_json_rejects_legacy_suffixes_and_links() {
+        let d = tempdir();
+        let legacy = d.0.join("legacy.json");
+        fs::write(&legacy, br#"{"a":1}## trailing"#).unwrap();
+        assert_eq!(load_json::<Value>(&legacy).unwrap()["a"], 1);
+        assert!(load_strict_json::<Value>(&legacy).is_err());
+
+        #[cfg(unix)]
+        {
+            let outside = d.0.join("outside.json");
+            let linked = d.0.join("linked.json");
+            fs::write(&outside, br#"{"a":1}"#).unwrap();
+            std::os::unix::fs::symlink(&outside, &linked).unwrap();
+            assert!(load_strict_json::<Value>(&linked).is_err());
+        }
     }
     #[test]
     fn backup_and_no_backup() {

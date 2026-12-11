@@ -956,6 +956,7 @@ name = "deltamod-mods-themes-runtime"
 version = "0.1.0"
 dependencies = [
  "deltamod-mods-themes-domain",
+ "deltamod-storage-domain",
  "serde",
  "serde_json",
  "tempfile",
