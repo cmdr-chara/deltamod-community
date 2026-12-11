@@ -440,6 +440,19 @@ fn csx_tree_resources_enforce_depth_bounds() {
 }
 
 #[test]
+fn csx_tree_resources_enforce_total_size_bounds() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("source");
+    fs::create_dir_all(&source).unwrap();
+    for name in ["one.bin", "two.bin"] {
+        let file = File::create(source.join(name)).unwrap();
+        file.set_len(20 * 1024 * 1024 * 1024).unwrap();
+    }
+
+    assert!(tree_sha256(&source).is_err());
+}
+
+#[test]
 fn direct_patch_is_journaled_and_restorable() {
     let root = tempfile::tempdir().unwrap();
     let game = root.path().join("game");

@@ -589,6 +589,7 @@ function recheckPlanFiles(plan) {
 
 function inspectScriptResourceTree(directory) {
     const entries = [];
+    let remainingBytes = Number(MAX_STAGED_TOTAL_BYTES);
     const visit = (current, relative = '', depth = 0) => {
         if (depth > MAX_SCRIPT_RESOURCE_DEPTH) {
             throw new Error(`Script resources exceed the nesting limit: ${relative || '.'}`);
@@ -609,6 +610,10 @@ function inspectScriptResourceTree(directory) {
                 visit(absolute, childRelative, depth + 1);
             } else if (stat.isFile()) {
                 if (stat.nlink !== 1) throw new Error(`Script resources contain a hardlink: ${childRelative}`);
+                if (stat.size > remainingBytes) {
+                    throw new Error('Script resources exceed the supported total size limit.');
+                }
+                remainingBytes -= stat.size;
                 entries.push({ type: 'file', absolute, relative: childRelative });
             } else {
                 throw new Error(`Script resources contain an unsupported file: ${childRelative}`);

@@ -520,6 +520,7 @@ fn inspect_script_resource_tree(root: &Path) -> Result<Vec<ScriptResourceEntry>,
         relative: &Path,
         depth: usize,
         entries: &mut Vec<ScriptResourceEntry>,
+        remaining_bytes: &mut u64,
     ) -> Result<(), Error> {
         if depth > MAX_SCRIPT_RESOURCE_DEPTH {
             return Err(Error::Plan(format!(
@@ -554,6 +555,14 @@ fn inspect_script_resource_tree(root: &Path) -> Result<Vec<ScriptResourceEntry>,
                 ));
             }
             let directory = metadata.is_dir();
+            if metadata.is_file() {
+                if metadata.len() > *remaining_bytes {
+                    return Err(Error::Plan(
+                        "Script resources exceed the supported total size limit".into(),
+                    ));
+                }
+                *remaining_bytes -= metadata.len();
+            }
             if !directory && !metadata.is_file() {
                 return Err(Error::Plan(
                     "Script resources contain an unsupported file".into(),
@@ -564,14 +573,21 @@ fn inspect_script_resource_tree(root: &Path) -> Result<Vec<ScriptResourceEntry>,
                 directory,
             });
             if directory {
-                visit(&child.path(), &child_relative, depth + 1, entries)?;
+                visit(
+                    &child.path(),
+                    &child_relative,
+                    depth + 1,
+                    entries,
+                    remaining_bytes,
+                )?;
             }
         }
         Ok(())
     }
 
     let mut entries = Vec::new();
-    visit(root, Path::new(""), 0, &mut entries)?;
+    let mut remaining_bytes = MAX_STAGED_TOTAL_BYTES;
+    visit(root, Path::new(""), 0, &mut entries, &mut remaining_bytes)?;
     Ok(entries)
 }
 

@@ -297,6 +297,21 @@ describe('patch planning', () => {
         expect(() => buildPatchPlan(data.game, data.mods, ['example-id'])).toThrow(/nesting limit/i);
     });
 
+    it('rejects CSX resource trees over the total size limit before copying', () => {
+        const data = fixture();
+        const gameData = path.join(data.game, 'data.win');
+        fs.writeFileSync(gameData, 'FORM-original');
+        fs.writeFileSync(path.join(data.mod, 'files', 'patch.csx'), 'script');
+        for (const name of ['one.bin', 'two.bin']) {
+            const file = path.join(data.mod, 'files', name);
+            fs.closeSync(fs.openSync(file, 'w'));
+            fs.truncateSync(file, 20 * 1024 * 1024 * 1024);
+        }
+        fs.writeFileSync(path.join(data.mod, 'modding.xml'), '<root><patch type="csx" patch="files/patch.csx" to="data.win"/></root>');
+
+        expect(() => buildPatchPlan(data.game, data.mods, ['example-id'])).toThrow(/total size limit/i);
+    });
+
     it('rejects CSX scripts targeting a non-GameMaker file', () => {
         const data = fixture();
         fs.writeFileSync(path.join(data.mod, 'files', 'patch.csx'), 'return;');
