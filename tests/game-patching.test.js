@@ -276,7 +276,7 @@ describe('patch planning', () => {
                 const input = args[1];
                 const output = args[args.indexOf('--output') + 1];
                 fs.writeFileSync(output, `${fs.readFileSync(input, 'utf8')}-patched`);
-                child.emit('exit', 0);
+                child.emit('close', 0);
             });
             return child;
         };
@@ -373,7 +373,7 @@ describe('patch planning', () => {
             child.stdout = new EventEmitter();
             child.stderr = new EventEmitter();
             child.kill = vi.fn();
-            queueMicrotask(() => child.emit('exit', 1));
+            queueMicrotask(() => child.emit('close', 1));
             return child;
         };
 
@@ -483,6 +483,35 @@ describe('patch planning', () => {
         expect(result.patched).toBe(false);
         expect(result.log).toMatch(/exceeded the aggregate stdout\/stderr limit of 128 bytes/i);
         expect(terminateProcessTree).toHaveBeenCalledWith(child);
+    });
+
+    it('waits for UndertaleModCli output streams before reporting failure', async () => {
+        const data = fixture();
+        fs.writeFileSync(path.join(data.game, 'data.win'), 'FORM-original');
+        fs.writeFileSync(path.join(data.mod, 'files', 'patch.csx'), 'script');
+        fs.writeFileSync(path.join(data.mod, 'modding.xml'), '<root><patch type="csx" patch="files/patch.csx" to="data.win"/></root>');
+        const spawnImpl = () => {
+            const child = new EventEmitter();
+            child.stdout = new EventEmitter();
+            child.stderr = new EventEmitter();
+            child.kill = vi.fn();
+            queueMicrotask(() => {
+                child.emit('exit', 1);
+                child.stderr.emit('data', 'late diagnostic');
+                child.emit('close', 1);
+            });
+            return child;
+        };
+
+        const result = await startGamePatch(data.game, data.mods, ['example-id'], null, null, {
+            platform: 'win32',
+            arch: 'x64',
+            undertaleModCliPath: process.execPath,
+            spawnImpl
+        });
+
+        expect(result.patched).toBe(false);
+        expect(result.log).toContain('late diagnostic');
     });
 
     it('cancels UndertaleModCli and leaves the game unchanged', async () => {

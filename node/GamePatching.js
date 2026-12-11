@@ -951,7 +951,7 @@ async function runUndertaleModScripts(group, stagingRoot, log, options = {}) {
         child.stdout.on('data', data => append('[UTMT] ', data));
         child.stderr.on('data', data => append('[UTMT/STDERR] ', data));
         child.on('error', error => finish(() => reject(new Error(`Could not start UndertaleModCli: ${error.message}`))));
-        child.on('exit', code => finish(() => {
+        child.on('close', code => finish(() => {
             if (code === 0) resolve();
             else reject(new Error(`UndertaleModCli exited with code ${code}.\n${capture.text}`));
         }));
