@@ -23,6 +23,10 @@ const SUPPORTED_PATCH_TYPES = new Set(['override', 'copy', 'xdelta', 'g3mpatch',
 const GAME_DATA_FILE_NAMES = new Set(['data.win', 'game.ios', 'game.unx', 'game.droid']);
 const MAX_PLAN_PATCHES = 10_000;
 const MAX_PLAN_STRING_BYTES = 32_768;
+const MAX_TRANSACTION_OPERATIONS = 10_000;
+const MAX_TRANSACTION_STRING_BYTES = 32_768;
+const JOURNAL_KEYS = new Set(['schemaVersion', 'transactionId', 'state', 'startedAt', 'completedAt', 'operations']);
+const JOURNAL_OPERATION_KEYS = new Set(['type', 'target', 'backup', 'state']);
 const UNDERTALE_MOD_CLI_LAYOUTS = Object.freeze({
     'win32-x64': ['win-x64', 'UndertaleModCli.exe'],
     'linux-x64': ['linux-x64', 'UndertaleModCli'],
@@ -418,6 +422,7 @@ function writeJournal(gamePath, journal) {
 
 function backupTargetFallback(target, journal, gamePath) {
     const gameRoot = path.resolve(gamePath);
+    validateRecoveryJournal(journal, gameRoot);
     const targetRelative = path.relative(gameRoot, target);
     const backupRoot = resolveWithin(gameRoot, path.join(BACKUP_DIRECTORY_NAME, journal.transactionId));
     fs.mkdirSync(path.dirname(target), { recursive: true });
@@ -427,11 +432,13 @@ function backupTargetFallback(target, journal, gamePath) {
         if (fs.existsSync(backup)) throw new Error(`A transaction backup already exists for ${targetRelative}.`);
         const operation = { type: 'restore', target: targetRelative, backup: targetRelative, state: 'pending' };
         journal.operations.push(operation);
+        validateRecoveryJournal(journal, gameRoot);
         writeJournal(gamePath, journal);
         fs.renameSync(target, backup);
         operation.state = 'applied';
     } else {
         journal.operations.push({ type: 'remove', target: targetRelative, state: 'applied' });
+        validateRecoveryJournal(journal, gameRoot);
     }
     writeJournal(gamePath, journal);
 }
@@ -726,6 +733,78 @@ async function startGamePatch(gamePath, modFolder, mods, logCallback, progressCa
     }
 }
 
+function invalidRecoveryJournal() {
+    return new Error('The patch recovery journal is invalid; no game files were changed.');
+}
+
+function transactionString(value) {
+    return typeof value === 'string'
+        && value.length > 0
+        && Buffer.byteLength(value, 'utf8') <= MAX_TRANSACTION_STRING_BYTES
+        && !value.includes('\0');
+}
+
+function safeJournalDirectory(directory, options = {}) {
+    let stat;
+    try {
+        stat = fs.lstatSync(directory);
+    } catch (error) {
+        if (error.code === 'ENOENT' && options.allowMissing === true) return;
+        throw invalidRecoveryJournal();
+    }
+    if (!stat.isDirectory() || stat.isSymbolicLink()) throw invalidRecoveryJournal();
+}
+
+function validateRecoveryJournal(journal, gameRoot) {
+    if (
+        !journal
+        || typeof journal !== 'object'
+        || Object.keys(journal).some(key => !JOURNAL_KEYS.has(key))
+        || journal.schemaVersion !== 1
+        || !transactionString(journal.transactionId)
+        || !/^\d+-\d+$/.test(journal.transactionId)
+        || !['patching', 'patched'].includes(journal.state)
+        || (journal.startedAt !== undefined && journal.startedAt !== null && typeof journal.startedAt !== 'string')
+        || (journal.completedAt !== undefined && journal.completedAt !== null && typeof journal.completedAt !== 'string')
+        || !Array.isArray(journal.operations)
+        || journal.operations.length > MAX_TRANSACTION_OPERATIONS
+    ) {
+        throw invalidRecoveryJournal();
+    }
+
+    const backupRoot = resolveWithin(gameRoot, path.join(BACKUP_DIRECTORY_NAME, journal.transactionId));
+    const targets = new Set();
+    const backups = new Set();
+    for (const operation of journal.operations) {
+        if (
+            !operation
+            || typeof operation !== 'object'
+            || Object.keys(operation).some(key => !JOURNAL_OPERATION_KEYS.has(key))
+            || !['restore', 'remove'].includes(operation.type)
+            || !['pending', 'applied'].includes(operation.state)
+            || !transactionString(operation.target)
+            || (operation.type === 'restore' && !transactionString(operation.backup))
+            || (operation.type === 'remove' && operation.backup !== undefined)
+        ) {
+            throw invalidRecoveryJournal();
+        }
+
+        const target = resolveWithin(gameRoot, operation.target);
+        const targetKey = process.platform === 'win32' ? target.toLowerCase() : target;
+        if (targets.has(targetKey)) throw invalidRecoveryJournal();
+        targets.add(targetKey);
+        safeJournalDirectory(path.dirname(target));
+
+        if (operation.type === 'restore') {
+            const backup = resolveWithin(backupRoot, operation.backup);
+            const backupKey = process.platform === 'win32' ? backup.toLowerCase() : backup;
+            if (backups.has(backupKey)) throw invalidRecoveryJournal();
+            backups.add(backupKey);
+            safeJournalDirectory(path.dirname(backup), { allowMissing: operation.state === 'pending' });
+        }
+    }
+}
+
 function restoreFallback(gamePath) {
     if (!gamePath || !fs.existsSync(gamePath)) return;
     const gameRoot = path.resolve(gamePath);
@@ -733,37 +812,9 @@ function restoreFallback(gamePath) {
     const journal = loadJournal(gameRoot);
     if (journal === undefined) return;
 
-    if (
-        !journal
-        || journal.schemaVersion !== 1
-        || !/^\d+-\d+$/.test(String(journal.transactionId || ''))
-        || !Array.isArray(journal.operations)
-    ) {
-        throw new Error('The patch recovery journal is invalid; no game files were changed.');
-    }
+    validateRecoveryJournal(journal, gameRoot);
 
     const backupRoot = resolveWithin(gameRoot, path.join(BACKUP_DIRECTORY_NAME, journal.transactionId));
-    const targets = new Set();
-    const backups = new Set();
-    for (const operation of journal.operations) {
-        if (!operation || !['restore', 'remove'].includes(operation.type)
-            || (operation.state !== undefined && !['pending', 'applied'].includes(operation.state))
-            || typeof operation.target !== 'string' || !operation.target
-            || (operation.type === 'restore' && typeof operation.backup !== 'string')
-            || (operation.type === 'remove' && operation.backup !== undefined)) {
-            throw new Error('The patch recovery journal contains an unknown operation.');
-        }
-        const target = resolveWithin(gameRoot, operation.target);
-        const targetKey = process.platform === 'win32' ? target.toLowerCase() : target;
-        if (targets.has(targetKey)) throw new Error('The patch recovery journal contains conflicting operations.');
-        targets.add(targetKey);
-        if (operation.type === 'restore') {
-            const backup = resolveWithin(backupRoot, operation.backup);
-            const backupKey = process.platform === 'win32' ? backup.toLowerCase() : backup;
-            if (backups.has(backupKey)) throw new Error('The patch recovery journal contains conflicting backups.');
-            backups.add(backupKey);
-        }
-    }
     for (const operation of [...journal.operations].reverse()) {
         const target = resolveWithin(gameRoot, operation.target);
         if (operation.type === 'restore') {

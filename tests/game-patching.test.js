@@ -319,7 +319,7 @@ describe('patch planning', () => {
                 schemaVersion: 1,
                 transactionId: '123-456',
                 state: 'patched',
-                operations: [{ type: 'restore', target: 'data/target.txt', backup: 'data/target.txt' }]
+                operations: [{ type: 'restore', target: 'data/target.txt', backup: 'data/target.txt', state: 'applied' }]
             })
         );
 
@@ -369,6 +369,67 @@ describe('patch planning', () => {
         fs.writeFileSync(
             path.join(data.game, '.deltamod-community-patch-journal.json'),
             JSON.stringify({ schemaVersion: 1, transactionId: '../../escape', operations: [] })
+        );
+
+        expect(() => restore(data.game)).toThrow(/journal is invalid/i);
+        expect(fs.readFileSync(target, 'utf8')).toBe('original');
+    });
+
+
+    it('enforces the native journal schema and operation states', () => {
+        const data = fixture();
+        const target = path.join(data.game, 'data', 'target.txt');
+        const journalPath = path.join(data.game, '.deltamod-community-patch-journal.json');
+        const operation = { type: 'restore', target: 'data/target.txt', backup: 'data/target.txt', state: 'applied' };
+        const valid = { schemaVersion: 1, transactionId: '123-456', state: 'patched', operations: [operation] };
+        const invalidJournals = [
+            { ...valid, unexpected: true },
+            { ...valid, state: 'done' },
+            { ...valid, operations: [{ ...operation, state: undefined }] },
+            { ...valid, operations: [{ ...operation, unexpected: true }] },
+            { ...valid, transactionId: `1${'0'.repeat(33_000)}-1` }
+        ];
+
+        for (const journal of invalidJournals) {
+            fs.writeFileSync(journalPath, JSON.stringify(journal));
+            expect(() => restore(data.game)).toThrow(/journal is invalid/i);
+            expect(fs.readFileSync(target, 'utf8')).toBe('original');
+        }
+    });
+
+    it('rejects a symlinked target parent even when it stays inside the game', () => {
+        if (process.platform === 'win32') return;
+        const data = fixture();
+        const real = path.join(data.game, 'real');
+        const linked = path.join(data.game, 'linked');
+        fs.mkdirSync(real);
+        fs.writeFileSync(path.join(real, 'target.txt'), 'original-linked');
+        fs.symlinkSync(real, linked, 'dir');
+        fs.writeFileSync(
+            path.join(data.game, '.deltamod-community-patch-journal.json'),
+            JSON.stringify({
+                schemaVersion: 1,
+                transactionId: '123-456',
+                state: 'patched',
+                operations: [{ type: 'restore', target: 'linked/target.txt', backup: 'linked/target.txt', state: 'applied' }]
+            })
+        );
+
+        expect(() => restore(data.game)).toThrow(/journal is invalid/i);
+        expect(fs.readFileSync(path.join(real, 'target.txt'), 'utf8')).toBe('original-linked');
+    });
+
+    it('rejects an applied restore whose backup parent is missing', () => {
+        const data = fixture();
+        const target = path.join(data.game, 'data', 'target.txt');
+        fs.writeFileSync(
+            path.join(data.game, '.deltamod-community-patch-journal.json'),
+            JSON.stringify({
+                schemaVersion: 1,
+                transactionId: '123-456',
+                state: 'patched',
+                operations: [{ type: 'restore', target: 'data/target.txt', backup: 'data/target.txt', state: 'applied' }]
+            })
         );
 
         expect(() => restore(data.game)).toThrow(/journal is invalid/i);
