@@ -629,10 +629,22 @@ async function backupTarget(target, journal, gamePath, options = {}) {
     backupTargetFallback(target, journal, gamePath);
 }
 
+const CHILD_ENVIRONMENT_KEYS = [
+    'PATH',
+    'HOME',
+    'USERPROFILE',
+    'TEMP',
+    'TMP',
+    'SystemRoot',
+    'WINDIR',
+    'LD_LIBRARY_PATH',
+    'DYLD_LIBRARY_PATH'
+];
+
 function childEnvironment() {
-    return Object.fromEntries(Object.entries(process.env).filter(([name]) => (
-        !/(?:TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|AUTHORIZATION|COOKIE)/i.test(name)
-    )));
+    return Object.fromEntries(CHILD_ENVIRONMENT_KEYS
+        .filter(name => process.env[name] !== undefined)
+        .map(name => [name, process.env[name]]));
 }
 
 function terminateProcessTree(child, platform = process.platform) {

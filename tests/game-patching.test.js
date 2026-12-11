@@ -264,6 +264,7 @@ describe('patch planning', () => {
             return child;
         };
         process.env.NEXUS_API_KEY = 'test-secret';
+        process.env.PATCH_TEST_BENIGN_VARIABLE = 'not-needed-by-the-tool';
         try {
             const result = await startGamePatch(data.game, data.mods, ['example-id'], null, null, {
                 patcherPath: process.execPath,
@@ -272,10 +273,13 @@ describe('patch planning', () => {
             expect(result.patched).toBe(true);
         } finally {
             delete process.env.NEXUS_API_KEY;
+            delete process.env.PATCH_TEST_BENIGN_VARIABLE;
         }
 
         expect(invocation.command).toBe(process.execPath);
         expect(invocation.options.env).not.toHaveProperty('NEXUS_API_KEY');
+        expect(invocation.options.env).not.toHaveProperty('PATCH_TEST_BENIGN_VARIABLE');
+        expect(invocation.options.env.PATH).toBe(process.env.PATH);
         expect(invocation.options.shell).toBe(false);
     });
 
