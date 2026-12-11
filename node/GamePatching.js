@@ -9,7 +9,7 @@ const console = require('./Console');
 const { resolveWithin } = require('./security/PathSecurity');
 const { validatePatchPlanNative } = require('./security/NativePatchPlanValidation');
 const { invoke: invokePatchTransaction, invokeSync: invokePatchTransactionSync } = require('./security/NativePatchTransaction');
-const { writeJsonAtomicSync, readJsonSync } = require('./storage/AtomicStore');
+const { readJsonSync } = require('./storage/AtomicStore');
 
 const PATCHER_LAYOUTS = Object.freeze({
     'win32-x64': ['win-x64', 'G3MTool.exe'],
@@ -316,8 +316,104 @@ function sha256File(filePath) {
     return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
 }
 
+function journalPrimaryPath(gamePath) {
+    return path.join(gamePath, JOURNAL_NAME);
+}
+
+function syncParentDirectorySync(filePath) {
+    if (process.platform === 'win32') return;
+    const descriptor = fs.openSync(path.dirname(filePath), 'r');
+    try {
+        fs.fsyncSync(descriptor);
+    } finally {
+        fs.closeSync(descriptor);
+    }
+}
+
+function regularJournalFile(filePath) {
+    const stat = fs.lstatSync(filePath);
+    if (!stat.isFile() || stat.isSymbolicLink()) {
+        throw new Error('The patch recovery journal is invalid; no game files were changed.');
+    }
+}
+
+function writeJournalSync(filePath, journal) {
+    const bytes = `${JSON.stringify(journal, null, 2)}\n`;
+    const temporary = `${filePath}.tmp`;
+    const backup = `${filePath}.bak`;
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+
+    let descriptor = fs.openSync(temporary, 'w', 0o600);
+    try {
+        fs.writeFileSync(descriptor, bytes, 'utf8');
+        fs.fsyncSync(descriptor);
+    } finally {
+        fs.closeSync(descriptor);
+    }
+
+    if (!fs.existsSync(filePath) && fs.existsSync(backup)) {
+        regularJournalFile(backup);
+        fs.renameSync(backup, filePath);
+        syncParentDirectorySync(filePath);
+    }
+
+    if (!fs.existsSync(filePath)) {
+        fs.renameSync(temporary, filePath);
+        try {
+            syncParentDirectorySync(filePath);
+        } catch (error) {
+            fs.rmSync(filePath, { force: true });
+            fs.rmSync(temporary, { force: true });
+            throw error;
+        }
+        return;
+    }
+
+    regularJournalFile(filePath);
+    fs.rmSync(backup, { force: true });
+    fs.renameSync(filePath, backup);
+    try {
+        syncParentDirectorySync(filePath);
+    } catch (error) {
+        try { fs.renameSync(backup, filePath); } catch {}
+        fs.rmSync(temporary, { force: true });
+        throw error;
+    }
+    try {
+        fs.renameSync(temporary, filePath);
+    } catch (error) {
+        try { fs.renameSync(backup, filePath); } catch {}
+        fs.rmSync(temporary, { force: true });
+        throw error;
+    }
+
+    try {
+        syncParentDirectorySync(filePath);
+        fs.rmSync(backup, { force: true });
+        syncParentDirectorySync(filePath);
+    } catch {}
+}
+
+function loadJournal(gamePath) {
+    const filePath = journalPrimaryPath(gamePath);
+    const backup = `${filePath}.bak`;
+    if (!fs.existsSync(filePath)) {
+        if (!fs.existsSync(backup)) return undefined;
+        regularJournalFile(backup);
+        fs.renameSync(backup, filePath);
+        syncParentDirectorySync(filePath);
+    }
+    regularJournalFile(filePath);
+    const journal = readJsonSync(filePath);
+    if (fs.existsSync(backup)) {
+        fs.rmSync(backup, { force: true });
+        try { syncParentDirectorySync(filePath); } catch {}
+    }
+    return journal;
+}
+
 function writeJournal(gamePath, journal) {
-    writeJsonAtomicSync(path.join(gamePath, JOURNAL_NAME), journal, { backup: false });
+    writeJournalSync(journalPrimaryPath(gamePath), journal);
 }
 
 function backupTargetFallback(target, journal, gamePath) {
@@ -634,9 +730,9 @@ function restoreFallback(gamePath) {
     if (!gamePath || !fs.existsSync(gamePath)) return;
     const gameRoot = path.resolve(gamePath);
     const journalPath = path.join(gameRoot, JOURNAL_NAME);
-    if (!fs.existsSync(journalPath)) return;
+    const journal = loadJournal(gameRoot);
+    if (journal === undefined) return;
 
-    const journal = readJsonSync(journalPath, null);
     if (
         !journal
         || journal.schemaVersion !== 1
@@ -692,14 +788,17 @@ function restoreFallback(gamePath) {
     try {
         if (fs.readdirSync(backupsParent).length === 0) fs.rmdirSync(backupsParent);
     } catch {}
+    fs.rmSync(`${journalPath}.bak`, { force: true });
     fs.rmSync(journalPath, { force: true });
+    fs.rmSync(`${journalPath}.tmp`, { force: true });
+    try { syncParentDirectorySync(journalPath); } catch {}
 }
 
 function restore(gamePath) {
     if (!gamePath || !fs.existsSync(gamePath)) return;
     const journalPath = path.join(path.resolve(gamePath), JOURNAL_NAME);
-    if (!fs.existsSync(journalPath)) return;
-    const journal = readJsonSync(journalPath, null);
+    const journal = loadJournal(path.resolve(gamePath));
+    if (journal === undefined || !fs.existsSync(journalPath)) return;
     const native = invokePatchTransactionSync('restore', gamePath, journal || {}, {});
     if (native) return;
     restoreFallback(gamePath);

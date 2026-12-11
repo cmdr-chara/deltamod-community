@@ -330,6 +330,39 @@ describe('patch planning', () => {
         expect(fs.existsSync(path.join(data.game, '.deltamod-community-patch-journal.json'))).toBe(false);
     });
 
+    it('recovers a durable journal backup when the primary journal is missing', () => {
+        const data = fixture();
+        const target = path.join(data.game, 'data', 'target.txt');
+        const backupRoot = path.join(data.game, '.deltamod-community-patch-backups', '123-456');
+        const backup = path.join(backupRoot, 'data', 'target.txt');
+        fs.mkdirSync(path.dirname(backup), { recursive: true });
+        fs.renameSync(target, backup);
+        fs.writeFileSync(target, 'patched');
+        const journalPath = path.join(data.game, '.deltamod-community-patch-journal.json');
+        fs.writeFileSync(`${journalPath}.bak`, JSON.stringify({
+            schemaVersion: 1,
+            transactionId: '123-456',
+            state: 'patched',
+            operations: [{ type: 'restore', target: 'data/target.txt', backup: 'data/target.txt', state: 'applied' }]
+        }));
+
+        restore(data.game);
+
+        expect(fs.readFileSync(target, 'utf8')).toBe('original');
+        expect(fs.existsSync(journalPath)).toBe(false);
+        expect(fs.existsSync(`${journalPath}.bak`)).toBe(false);
+    });
+
+    it('fails closed on a malformed recovered journal backup', () => {
+        const data = fixture();
+        const target = path.join(data.game, 'data', 'target.txt');
+        const journalPath = path.join(data.game, '.deltamod-community-patch-journal.json');
+        fs.writeFileSync(`${journalPath}.bak`, '{not json');
+
+        expect(() => restore(data.game)).toThrow();
+        expect(fs.readFileSync(target, 'utf8')).toBe('original');
+    });
+
     it('refuses an invalid recovery journal without changing files', () => {
         const data = fixture();
         const target = path.join(data.game, 'data', 'target.txt');
