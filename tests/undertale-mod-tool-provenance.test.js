@@ -14,7 +14,11 @@ const {
     verifyInstallation,
     validateProvenance
 } = require('../scripts/lib/undertale-mod-tool-provenance');
-const { undertaleModCliPathFor } = require('../node/GamePatching');
+const {
+    undertaleModCliPathFor,
+    verifyUndertaleModCliInstallation,
+    UNDERTALE_MOD_CLI_PINNED_ARTIFACTS
+} = require('../node/GamePatching');
 
 const root = path.resolve(__dirname, '..');
 const manifest = JSON.parse(fs.readFileSync(
@@ -50,6 +54,36 @@ describe('UndertaleModTool provenance', () => {
         const mismatchedRelease = structuredClone(manifest);
         mismatchedRelease.releaseRevision = '0'.repeat(40);
         expect(() => validateProvenance(mismatchedRelease)).toThrow(/source revision/i);
+    });
+
+
+    it('keeps runtime tree checksums synchronized with provenance', () => {
+        for (const [target, artifact] of Object.entries(manifest.artifacts)) {
+            expect(UNDERTALE_MOD_CLI_PINNED_ARTIFACTS[target]).toMatchObject({
+                executableSha256: artifact.executableSha256,
+                treeFileCount: artifact.treeFileCount,
+                treeSha256: artifact.treeSha256,
+                packageTreeFileCount: artifact.packageTreeFileCount,
+                packageTreeSha256: artifact.packageTreeSha256
+            });
+        }
+    });
+
+    it('verifies the real runtime tree and rejects an incomplete dependency tree', () => {
+        const current = `${process.platform}-${process.arch}`;
+        if (!UNDERTALE_MOD_CLI_PINNED_ARTIFACTS[current]) return;
+        const executable = undertaleModCliPathFor();
+        if (!fs.existsSync(executable)) return;
+        expect(() => verifyUndertaleModCliInstallation(executable)).not.toThrow();
+
+        const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'deltamod-utmt-runtime-pin-'));
+        try {
+            const incomplete = path.join(temporary, path.basename(executable));
+            fs.copyFileSync(executable, incomplete);
+            expect(() => verifyUndertaleModCliInstallation(incomplete)).toThrow(/installation tree/i);
+        } finally {
+            fs.rmSync(temporary, { recursive: true, force: true });
+        }
     });
 
     it('detects changed, missing, and unexpected runtime files', () => {

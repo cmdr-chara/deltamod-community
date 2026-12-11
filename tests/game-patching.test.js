@@ -395,6 +395,40 @@ describe('patch planning', () => {
         expect(spawnImpl).not.toHaveBeenCalled();
     });
 
+    it('rejects a non-pinned G3MTool executable before spawning it', async () => {
+        const data = fixture();
+        fs.writeFileSync(path.join(data.mod, 'modding.xml'), '<root><patch type="xdelta" patch="files/replacement.txt" to="data/target.txt"/></root>');
+        const spawnImpl = vi.fn();
+
+        const result = await startGamePatch(data.game, data.mods, ['example-id'], null, null, {
+            patcherPath: process.execPath,
+            spawnImpl,
+            verifyToolIntegrity: true
+        });
+
+        expect(result.patched).toBe(false);
+        expect(result.log).toMatch(/pinned release checksum/i);
+        expect(spawnImpl).not.toHaveBeenCalled();
+    });
+
+    it('rejects a non-pinned UndertaleModCli executable before spawning it', async () => {
+        const data = fixture();
+        fs.writeFileSync(path.join(data.game, 'data.win'), 'FORM-original');
+        fs.writeFileSync(path.join(data.mod, 'files', 'patch.csx'), 'script');
+        fs.writeFileSync(path.join(data.mod, 'modding.xml'), '<root><patch type="csx" patch="files/patch.csx" to="data.win"/></root>');
+        const spawnImpl = vi.fn();
+
+        const result = await startGamePatch(data.game, data.mods, ['example-id'], null, null, {
+            undertaleModCliPath: process.execPath,
+            spawnImpl,
+            verifyToolIntegrity: true
+        });
+
+        expect(result.patched).toBe(false);
+        expect(result.log).toMatch(/pinned release checksum/i);
+        expect(spawnImpl).not.toHaveBeenCalled();
+    });
+
     it('runs G3MTool with a scrubbed environment', async () => {
         const data = fixture();
         fs.writeFileSync(path.join(data.mod, 'modding.xml'), '<root><patch type="xdelta" patch="files/replacement.txt" to="data/target.txt"/></root>');

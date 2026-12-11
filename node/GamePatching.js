@@ -46,6 +46,35 @@ const UNDERTALE_MOD_CLI_LAYOUTS = Object.freeze({
     'linux-x64': ['linux-x64', 'UndertaleModCli'],
     'darwin-x64': ['mac-x64', 'UndertaleModCli']
 });
+const G3MTOOL_EXECUTABLE_SHA256 = Object.freeze({
+    'win32-x64': 'a3955ac19512c7d6bb98ea81525023bb96d8250cab7cee79eb10a2b5ec5a84f4',
+    'linux-x64': '97560ae104496f064dd10972be7ca4265a3e800789c0acc9c6453607953a9f0b',
+    'darwin-x64': 'd848feedd6b3b29c15f2746adc00dd824790670dc4f01aab8c1682feb3fc60c1',
+    'darwin-arm64': 'd9f7077a4cf1d10a9ffe90ced5f84f1e00c4b1d40b6f25d9428c764b5058d80b'
+});
+const UNDERTALE_MOD_CLI_PINNED_ARTIFACTS = Object.freeze({
+    'win32-x64': Object.freeze({
+        executableSha256: '6baf2ac5a3916b72f9c1db0d98e7e3b88a69dea15198e87e893074d3d9b8f276',
+        treeFileCount: 359,
+        treeSha256: 'f63cb318bb9d006739627343dfc4b4cce3b9560413d3aa4483dcec667196cbab',
+        packageTreeFileCount: 358,
+        packageTreeSha256: '43bc26663d790269ceb2cb3c81bdea67f4b74362d9531826802e5094126374e2'
+    }),
+    'linux-x64': Object.freeze({
+        executableSha256: '255b38e95c74c9136a00bcf1f4c470ef1898eadcdfc340d092b682e58b0d22b1',
+        treeFileCount: 359,
+        treeSha256: 'a15bf070f3abee36f674bed0b4a3403dbf1df010da2571429a04e47cc538cbf2',
+        packageTreeFileCount: 358,
+        packageTreeSha256: 'd3fa0d5a259b4ea39029171e4c41f1ea540742f4ded3f93d477b5b1afca6bad4'
+    }),
+    'darwin-x64': Object.freeze({
+        executableSha256: '339bc9714cca09936e27a4ea73853c520487b0f2e2da3918efd8f6aef50e2890',
+        treeFileCount: 379,
+        treeSha256: 'e77c8af8cca9f12c43b85185c38b92b06c94976a18516af597a071aea8858adf',
+        packageTreeFileCount: 378,
+        packageTreeSha256: '3070e37536080fb3115d4da536f05c0a2414e05a4aadf3a116fbaffead7ac421'
+    })
+});
 const activePatchers = new Set();
 
 function patcherPathFor(platform = process.platform, arch = process.arch) {
@@ -68,6 +97,55 @@ function assertCsxPlatformSupported(plan, platform = process.platform, arch = pr
     if (plan.scripts.length > 0) undertaleModCliPathFor(platform, arch);
 }
 
+function pinnedTarget(mapping, kind, platform, arch) {
+    const key = `${platform}-${arch}`;
+    const artifact = mapping[key];
+    if (!artifact) throw new Error(`${kind} is not packaged for ${key}.`);
+    return artifact;
+}
+
+function shouldVerifyToolIntegrity(options = {}) {
+    return !options.spawnImpl || options.verifyToolIntegrity === true;
+}
+
+function verifyG3MToolExecutable(executable, platform = process.platform, arch = process.arch) {
+    const expected = pinnedTarget(G3MTOOL_EXECUTABLE_SHA256, 'G3MTool', platform, arch);
+    if (sha256File(executable) !== expected) {
+        throw new Error('G3MTool executable does not match the pinned release checksum.');
+    }
+    return expected;
+}
+
+function toolTreeDigest(directory) {
+    const root = fs.lstatSync(directory);
+    if (!root.isDirectory() || root.isSymbolicLink()) {
+        throw new Error('UndertaleModCli installation root is not a non-linked directory.');
+    }
+    const entries = inspectScriptResourceTree(directory)
+        .filter(entry => entry.type === 'file')
+        .map(entry => {
+            const stat = fs.lstatSync(entry.absolute);
+            return `${entry.relative}\0${stat.size}\0${sha256File(entry.absolute)}\n`;
+        });
+    return {
+        fileCount: entries.length,
+        sha256: crypto.createHash('sha256').update(entries.join('')).digest('hex')
+    };
+}
+
+function verifyUndertaleModCliInstallation(executable, platform = process.platform, arch = process.arch) {
+    const artifact = pinnedTarget(UNDERTALE_MOD_CLI_PINNED_ARTIFACTS, 'UndertaleModCli', platform, arch);
+    if (sha256File(executable) !== artifact.executableSha256) {
+        throw new Error('UndertaleModCli executable does not match the pinned release checksum.');
+    }
+    const tree = toolTreeDigest(path.dirname(executable));
+    const matchesFull = tree.fileCount === artifact.treeFileCount && tree.sha256 === artifact.treeSha256;
+    const matchesPackage = tree.fileCount === artifact.packageTreeFileCount && tree.sha256 === artifact.packageTreeSha256;
+    if (!matchesFull && !matchesPackage) {
+        throw new Error('UndertaleModCli installation tree does not match the pinned release.');
+    }
+}
+
 function assertCsxRuntimeAvailable(plan, options = {}) {
     if (plan.scripts.length === 0) return;
     assertCsxPlatformSupported(plan, options.platform || process.platform, options.arch || process.arch);
@@ -77,6 +155,7 @@ function assertCsxRuntimeAvailable(plan, options = {}) {
     );
     if (!fs.existsSync(executable)) throw new Error('UndertaleModCli is missing from the tools directory.');
     assertPatchFile(executable, 'UndertaleModCli executable');
+    if (shouldVerifyToolIntegrity(options)) verifyUndertaleModCliInstallation(executable);
 }
 
 function assertPatchFile(filePath, description) {
@@ -1223,6 +1302,7 @@ async function startGamePatch(gamePath, modFolder, mods, logCallback, progressCa
             patcherPath = options.patcherPath || patcherPathFor();
             if (!fs.existsSync(patcherPath)) throw new Error('G3MTool is missing from the tools directory.');
             assertPatchFile(patcherPath, 'G3MTool executable');
+            if (shouldVerifyToolIntegrity(options)) verifyG3MToolExecutable(patcherPath);
         } catch (error) {
             return { patched: false, log: error.message, fullLog: fullLog.text() };
         }
@@ -1240,7 +1320,12 @@ async function startGamePatch(gamePath, modFolder, mods, logCallback, progressCa
         if (patcherPath && (!options.spawnImpl || options.stageToolExecutable === true)) {
             const extension = path.extname(patcherPath);
             const stagedPatcher = path.join(scriptStagingRoot, `g3mtool-${crypto.randomUUID()}${extension}`);
-            copyPatchFileExclusive(patcherPath, stagedPatcher, 'G3MTool executable');
+            copyPatchFileExclusive(
+                patcherPath,
+                stagedPatcher,
+                'G3MTool executable',
+                shouldVerifyToolIntegrity(options) ? pinnedTarget(G3MTOOL_EXECUTABLE_SHA256, 'G3MTool', process.platform, process.arch) : null
+            );
             if (process.platform !== 'win32') fs.chmodSync(stagedPatcher, 0o755);
             toolOptions = { ...options, patcherPath: stagedPatcher };
         }
@@ -1523,6 +1608,10 @@ module.exports = {
     validatePatchPlanFallback,
     patcherPathFor,
     undertaleModCliPathFor,
+    verifyG3MToolExecutable,
+    verifyUndertaleModCliInstallation,
+    G3MTOOL_EXECUTABLE_SHA256,
+    UNDERTALE_MOD_CLI_PINNED_ARTIFACTS,
     assertCsxPlatformSupported,
     assertCsxRuntimeAvailable,
     terminateProcessTree,

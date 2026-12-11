@@ -9,7 +9,11 @@ const {
     targetForCurrentPlatform,
     validateProvenance
 } = require('../scripts/lib/g3mtool-provenance');
-const { patcherPathFor } = require('../node/GamePatching');
+const {
+    patcherPathFor,
+    verifyG3MToolExecutable,
+    G3MTOOL_EXECUTABLE_SHA256
+} = require('../node/GamePatching');
 const {
     assertDownloadUrl,
     validateArchiveEntries
@@ -46,6 +50,17 @@ describe('G3MTool provenance', () => {
         expect(config.bundle.targets).toEqual(['app', 'dmg']);
         expect(config.bundle.createUpdaterArtifacts).toBe(true);
         expect(packageJson.build).toBeUndefined();
+    });
+
+
+    it('keeps runtime executable checksums synchronized with provenance', () => {
+        for (const [target, artifact] of Object.entries(manifest.artifacts)) {
+            expect(G3MTOOL_EXECUTABLE_SHA256[target]).toBe(artifact.executableSha256);
+        }
+        const current = `${process.platform}-${process.arch}`;
+        if (G3MTOOL_EXECUTABLE_SHA256[current]) {
+            expect(() => verifyG3MToolExecutable(patcherPathFor())).not.toThrow();
+        }
     });
 
     it('rejects an unapproved source or incomplete checksum', () => {
