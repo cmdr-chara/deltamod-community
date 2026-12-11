@@ -171,6 +171,28 @@ describe('patch planning', () => {
         expect(() => buildPatchPlan(data.game, data.mods, ['example-id'])).toThrow(/invalid modding\.xml/i);
     });
 
+    it('rejects a patch source mutated while it is being hashed', () => {
+        const data = fixture();
+        const source = path.join(data.mod, 'files', 'replacement.txt');
+        fs.writeFileSync(source, Buffer.alloc(2 * 1024 * 1024, 'a'));
+        fs.writeFileSync(path.join(data.mod, 'modding.xml'), '<root><patch type="override" patch="files/replacement.txt" to="data/target.txt"/></root>');
+        const originalRead = fs.readSync;
+        let mutated = false;
+        fs.readSync = function readSyncWithMutation(fd, buffer, offset, length, position) {
+            const result = originalRead.call(fs, fd, buffer, offset, length, position);
+            if (!mutated && buffer.length === 1024 * 1024 && result > 0) {
+                fs.writeFileSync(source, Buffer.alloc(2 * 1024 * 1024, 'b'));
+                mutated = true;
+            }
+            return result;
+        };
+        try {
+            expect(() => buildPatchPlan(data.game, data.mods, ['example-id'])).toThrow(/changed while it was being hashed/i);
+        } finally {
+            fs.readSync = originalRead;
+        }
+    });
+
     it('fallback approval rejects a source mutated during validation', () => {
         const data = fixture();
         const source = path.join(data.mod, 'files', 'replacement.txt');

@@ -642,20 +642,48 @@ function copyTreeSnapshot(source, destination) {
     }
 }
 
+function hashedFileMetadataChanged(before, after) {
+    return before.size !== after.size
+        || before.mtimeNs !== after.mtimeNs
+        || before.dev !== after.dev
+        || before.ino !== after.ino;
+}
+
+function assertHashableFileMetadata(stat, filePath) {
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1n) {
+        throw new Error(`File cannot be hashed safely: ${filePath}`);
+    }
+}
+
 function sha256File(filePath) {
-    const hasher = crypto.createHash('sha256');
+    const pathBefore = fs.lstatSync(filePath, { bigint: true });
+    assertHashableFileMetadata(pathBefore, filePath);
     const descriptor = fs.openSync(filePath, 'r');
     try {
+        const openedBefore = fs.fstatSync(descriptor, { bigint: true });
+        assertHashableFileMetadata(openedBefore, filePath);
+        if (hashedFileMetadataChanged(pathBefore, openedBefore)) {
+            throw new Error(`File changed before it could be hashed: ${filePath}`);
+        }
+        const hasher = crypto.createHash('sha256');
         const buffer = Buffer.allocUnsafe(1024 * 1024);
         for (;;) {
             const bytesRead = fs.readSync(descriptor, buffer, 0, buffer.length, null);
             if (bytesRead === 0) break;
             hasher.update(buffer.subarray(0, bytesRead));
         }
+        const openedAfter = fs.fstatSync(descriptor, { bigint: true });
+        const pathAfter = fs.lstatSync(filePath, { bigint: true });
+        assertHashableFileMetadata(openedAfter, filePath);
+        assertHashableFileMetadata(pathAfter, filePath);
+        if (hashedFileMetadataChanged(openedBefore, openedAfter)
+            || hashedFileMetadataChanged(openedAfter, pathAfter)) {
+            throw new Error(`File changed while it was being hashed: ${filePath}`);
+        }
+        return hasher.digest('hex');
     } finally {
         fs.closeSync(descriptor);
     }
-    return hasher.digest('hex');
 }
 
 function journalObjectExists(filePath) {
