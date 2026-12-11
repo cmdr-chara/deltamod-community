@@ -101,6 +101,59 @@ describe('patch planning', () => {
         expect(() => buildPatchPlan(data.game, data.mods, ['example-id'])).toThrow(/traversal|escapes/i);
     });
 
+    it('rejects missing, ambiguous, and invalid selected mod identities', () => {
+        const data = fixture();
+        fs.writeFileSync(path.join(data.mod, 'modding.xml'), '<root/>');
+        expect(() => buildPatchPlan(data.game, data.mods, ['missing-id'])).toThrow(/selected mod data is unavailable/i);
+
+        const duplicate = path.join(data.mods, 'Mod_duplicate');
+        fs.mkdirSync(duplicate, { recursive: true });
+        fs.writeFileSync(path.join(duplicate, '__deltaID.json'), '{"uniqueId":"example-id"}');
+        fs.writeFileSync(path.join(duplicate, 'modding.xml'), '<root/>');
+        expect(() => buildPatchPlan(data.game, data.mods, ['example-id'])).toThrow(/selected mod data is unavailable/i);
+        expect(() => buildPatchPlan(data.game, data.mods, ['example-id\n'])).toThrow(/selected mod id is invalid/i);
+    });
+
+    it('preserves requested mod order when loading patch manifests', () => {
+        const data = fixture();
+        fs.writeFileSync(path.join(data.mod, 'modding.xml'), '<root><patch type="override" patch="files/replacement.txt" to="first.txt"/></root>');
+        const second = path.join(data.mods, 'Mod_second');
+        fs.mkdirSync(path.join(second, 'files'), { recursive: true });
+        fs.writeFileSync(path.join(second, 'files', 'replacement.txt'), 'second');
+        fs.writeFileSync(path.join(second, 'meta.toml'), '[metadata]\nname="Second"');
+        fs.writeFileSync(path.join(second, '__deltaID.json'), '{"uniqueId":"second-id"}');
+        fs.writeFileSync(path.join(second, 'modding.xml'), '<root><patch type="override" patch="files/replacement.txt" to="second.txt"/></root>');
+
+        const plan = buildPatchPlan(data.game, data.mods, ['second-id', 'example-id']);
+        expect(plan.mods.map(mod => mod.uuid)).toEqual(['second-id', 'example-id']);
+        expect(plan.direct.map(patch => patch.to)).toEqual(['second.txt', 'first.txt']);
+    });
+
+    it('rejects oversized, linked, and node-flooded patch manifests', () => {
+        let data = fixture();
+        fs.writeFileSync(path.join(data.mod, 'modding.xml'), `<root>${' '.repeat(1024 * 1024)}</root>`);
+        expect(() => buildPatchPlan(data.game, data.mods, ['example-id'])).toThrow(/invalid modding\.xml/i);
+
+        data = fixture();
+        fs.symlinkSync(path.join(data.root, 'foreign.xml'), path.join(data.mod, 'modding.xml'));
+        expect(() => buildPatchPlan(data.game, data.mods, ['example-id'])).toThrow(/invalid modding\.xml|missing its patch manifest/i);
+
+        data = fixture();
+        fs.writeFileSync(path.join(data.mod, 'modding.xml'), `<root>${'<node/>'.repeat(50_000)}</root>`);
+        expect(() => buildPatchPlan(data.game, data.mods, ['example-id'])).toThrow(/node limit/i);
+    });
+
+    it('validates variant markers with native whitespace and path rules', () => {
+        let data = fixture();
+        fs.writeFileSync(path.join(data.mod, 'variant.xml'), '<root/>');
+        fs.writeFileSync(path.join(data.mod, '__variant'), 'variant.xml\n');
+        expect(() => buildPatchPlan(data.game, data.mods, ['example-id'])).not.toThrow();
+
+        data = fixture();
+        fs.writeFileSync(path.join(data.mod, '__variant'), ' variant.xml');
+        expect(() => buildPatchPlan(data.game, data.mods, ['example-id'])).toThrow(/invalid modding\.xml/i);
+    });
+
     it('fallback approval rejects a source mutated during validation', () => {
         const data = fixture();
         const source = path.join(data.mod, 'files', 'replacement.txt');
