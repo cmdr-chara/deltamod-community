@@ -6,6 +6,8 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
+const MAX_JSON_STORE_BYTES = 16 * 1024 * 1024;
+
 function temporaryName(filePath) {
     return `${filePath}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
 }
@@ -117,9 +119,63 @@ function parseLegacyJson(text) {
     return value;
 }
 
+function validateJsonStoreStats(stats, filePath) {
+    if (!stats.isFile() || stats.isSymbolicLink()) {
+        throw new Error(`JSON store is not a regular file: ${filePath}`);
+    }
+    if (stats.nlink !== 1n) {
+        throw new Error(`JSON store is a hardlink: ${filePath}`);
+    }
+    if (stats.size > BigInt(MAX_JSON_STORE_BYTES)) {
+        throw new Error(`JSON store exceeds the size limit: ${filePath}`);
+    }
+}
+
+function jsonStoreStatsChanged(before, after) {
+    return before.dev !== after.dev
+        || before.ino !== after.ino
+        || before.nlink !== after.nlink
+        || before.size !== after.size
+        || before.mtimeMs !== after.mtimeMs;
+}
+
+function readJsonStoreFile(filePath) {
+    const pathBefore = fs.lstatSync(filePath, { bigint: true });
+    validateJsonStoreStats(pathBefore, filePath);
+    const descriptor = fs.openSync(filePath, 'r');
+    try {
+        const openedBefore = fs.fstatSync(descriptor, { bigint: true });
+        validateJsonStoreStats(openedBefore, filePath);
+        if (jsonStoreStatsChanged(pathBefore, openedBefore)) {
+            throw new Error(`JSON store changed before it could be read: ${filePath}`);
+        }
+        const buffer = Buffer.alloc(MAX_JSON_STORE_BYTES + 1);
+        let bytesRead = 0;
+        while (bytesRead < buffer.length) {
+            const amount = fs.readSync(descriptor, buffer, bytesRead, buffer.length - bytesRead, bytesRead);
+            if (amount === 0) break;
+            bytesRead += amount;
+        }
+        const openedAfter = fs.fstatSync(descriptor, { bigint: true });
+        const pathAfter = fs.lstatSync(filePath, { bigint: true });
+        validateJsonStoreStats(openedAfter, filePath);
+        validateJsonStoreStats(pathAfter, filePath);
+        if (jsonStoreStatsChanged(openedBefore, openedAfter)
+            || jsonStoreStatsChanged(openedAfter, pathAfter)) {
+            throw new Error(`JSON store changed while it was being read: ${filePath}`);
+        }
+        if (bytesRead > MAX_JSON_STORE_BYTES) {
+            throw new Error(`JSON store exceeds the size limit: ${filePath}`);
+        }
+        return buffer.toString('utf8', 0, bytesRead);
+    } finally {
+        fs.closeSync(descriptor);
+    }
+}
+
 function readJsonSync(filePath, fallback = null) {
     try {
-        return parseLegacyJson(fs.readFileSync(filePath, 'utf8'));
+        return parseLegacyJson(readJsonStoreFile(filePath));
     } catch (error) {
         if (arguments.length >= 2) return fallback;
         error.code = error.code || 'INVALID_JSON_STORE';

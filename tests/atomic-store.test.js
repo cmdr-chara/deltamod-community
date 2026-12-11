@@ -36,6 +36,40 @@ describe('AtomicStore', () => {
         expect(() => readJsonSync(file)).toThrow();
     });
 
+    it('does not read linked or hardlinked JSON stores', () => {
+        const root = fs.mkdtempSync(path.join(os.tmpdir(), 'deltamod-store-test-'));
+        temporaryDirectories.push(root);
+        const outside = path.join(root, 'outside.json');
+        fs.writeFileSync(outside, '{"version":9}\n');
+
+        if (process.platform !== 'win32') {
+            const linked = path.join(root, 'linked.json');
+            fs.symlinkSync(outside, linked);
+            expect(readJsonSync(linked, { fallback: true })).toEqual({ fallback: true });
+            expect(() => readJsonSync(linked)).toThrow(/not a regular file/);
+        }
+
+        const hardlinked = path.join(root, 'hardlinked.json');
+        fs.linkSync(outside, hardlinked);
+        expect(readJsonSync(hardlinked, { fallback: true })).toEqual({ fallback: true });
+        expect(() => readJsonSync(hardlinked)).toThrow(/hardlink/);
+    });
+
+    it('rejects oversized JSON stores before reading them', () => {
+        const root = fs.mkdtempSync(path.join(os.tmpdir(), 'deltamod-store-test-'));
+        temporaryDirectories.push(root);
+        const file = path.join(root, 'oversized.json');
+        const descriptor = fs.openSync(file, 'w');
+        try {
+            fs.ftruncateSync(descriptor, 16 * 1024 * 1024 + 1);
+        } finally {
+            fs.closeSync(descriptor);
+        }
+
+        expect(readJsonSync(file, { fallback: true })).toEqual({ fallback: true });
+        expect(() => readJsonSync(file)).toThrow(/size limit/);
+    });
+
     it('replaces a linked backup path instead of writing through it', () => {
         if (process.platform === 'win32') return;
         const root = fs.mkdtempSync(path.join(os.tmpdir(), 'deltamod-store-test-'));
