@@ -9,10 +9,13 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
+    time::{SystemTime, UNIX_EPOCH},
 };
 use thiserror::Error;
 
 pub type Result<T> = std::result::Result<T, RuntimeError>;
+
+const MAX_STAGED_ARCHIVE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 #[derive(Debug, Error)]
 pub enum RuntimeError {
@@ -60,6 +63,16 @@ fn storage_at(path: &Path, error: StorageError) -> RuntimeError {
             "storage operation failed at {}: {other}",
             path.display()
         )),
+    }
+}
+
+fn secure_copy_at(path: &Path, error: deltamod_tools_runtime::SecurePathError) -> RuntimeError {
+    match error {
+        deltamod_tools_runtime::SecurePathError::Io(source) => io_at(path, source),
+        deltamod_tools_runtime::SecurePathError::Unsupported => {
+            RuntimeError::Archive("verified archive copies are unsupported".into())
+        }
+        _ => RuntimeError::UnsafePath(path.to_path_buf()),
     }
 }
 
@@ -437,6 +450,10 @@ impl ModService {
         source: &Path,
         validator: &dyn ArchiveAssetValidator,
     ) -> Result<PathBuf> {
+        let source_metadata = fs::symlink_metadata(source).map_err(|e| io_at(source, e))?;
+        if !source_metadata.is_file() || source_metadata.file_type().is_symlink() {
+            return Err(RuntimeError::UnsafePath(source.to_path_buf()));
+        }
         let source = source.canonicalize().map_err(|e| io_at(source, e))?;
         validator.validate_archive(&source)?;
         let staging = self
@@ -448,12 +465,52 @@ impl ModService {
             .join("mod-import");
         fs::create_dir_all(&staging).map_err(|e| io_at(&staging, e))?;
         ensure_safe_dir(&staging)?;
-        let destination = staging.join(
-            source
-                .file_name()
-                .ok_or_else(|| RuntimeError::Invalid("archive has no name".into()))?,
-        );
-        fs::copy(&source, &destination).map_err(|e| io_at(&destination, e))?;
+        let file_name = source
+            .file_name()
+            .ok_or_else(|| RuntimeError::Invalid("archive has no name".into()))?;
+        let destination = staging.join(file_name);
+        let source_root = source
+            .parent()
+            .ok_or_else(|| RuntimeError::Invalid("archive has no parent".into()))?;
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let temp = staging.join(format!(
+            ".{}.copy-{}-{nonce}",
+            file_name.to_string_lossy(),
+            std::process::id()
+        ));
+        let mut output = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)
+            .map_err(|e| io_at(&temp, e))?;
+        let copy_result = deltamod_tools_runtime::copy_relative_regular_file_to_open_file_verified(
+            source_root,
+            Path::new(file_name),
+            &mut output,
+            MAX_STAGED_ARCHIVE_BYTES,
+        )
+        .map_err(|e| secure_copy_at(&source, e))
+        .and_then(|_| {
+            output
+                .set_permissions(source_metadata.permissions())
+                .map_err(|e| io_at(&temp, e))
+        });
+        drop(output);
+        if let Err(error) = copy_result {
+            let _ = fs::remove_file(&temp);
+            return Err(error);
+        }
+        if let Err(error) = fs::rename(&temp, &destination) {
+            let _ = fs::remove_file(&temp);
+            return Err(io_at(&destination, error));
+        }
+        #[cfg(not(windows))]
+        fs::File::open(&staging)
+            .and_then(|directory| directory.sync_all())
+            .map_err(|e| io_at(&staging, e))?;
         Ok(destination)
     }
 }
@@ -898,6 +955,46 @@ mod tests {
         let linked = r.inner.config.data_root.join("shared.json");
         std::os::unix::fs::symlink(&missing, &linked).unwrap();
         assert!(r.shared().get().is_err());
+    }
+
+    struct ValidArchive;
+    impl ArchiveAssetValidator for ValidArchive {
+        fn validate_archive(&self, _: &Path) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn staged_archives_are_copied_verified_and_replace_prior_staging() {
+        let r = rt();
+        let input = tempdir().unwrap();
+        let archive = input.path().join("sample.modarchive");
+        fs::write(&archive, b"first").unwrap();
+        let staged = r.mods().stage_archive(&archive, &ValidArchive).unwrap();
+        assert_eq!(fs::read(&staged).unwrap(), b"first");
+
+        fs::write(&archive, b"second").unwrap();
+        let staged = r.mods().stage_archive(&archive, &ValidArchive).unwrap();
+        assert_eq!(fs::read(&staged).unwrap(), b"second");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn staging_rejects_linked_archives() {
+        let r = rt();
+        let input = tempdir().unwrap();
+        let original = input.path().join("original.modarchive");
+        let hardlinked = input.path().join("hardlinked.modarchive");
+        let symlinked = input.path().join("symlinked.modarchive");
+        fs::write(&original, b"archive").unwrap();
+        fs::hard_link(&original, &hardlinked).unwrap();
+        std::os::unix::fs::symlink(&original, &symlinked).unwrap();
+
+        assert!(r.mods().stage_archive(&hardlinked, &ValidArchive).is_err());
+        assert!(r.mods().stage_archive(&symlinked, &ValidArchive).is_err());
+        let staging = r.inner.config.data_root.join("staging/mod-import");
+        assert!(!staging.join("hardlinked.modarchive").exists());
+        assert!(!staging.join("symlinked.modarchive").exists());
     }
 
     #[test]
