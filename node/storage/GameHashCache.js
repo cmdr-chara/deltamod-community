@@ -97,6 +97,51 @@ function hashFileStable(target, relativePath) {
     }
 }
 
+function scanMetadata(filePath) {
+    const stats = fs.lstatSync(filePath, { bigint: true });
+    return {
+        dev: stats.dev,
+        ino: stats.ino,
+        size: stats.size,
+        mtimeNs: stats.mtimeNs
+    };
+}
+
+function scanMetadataChanged(before, after) {
+    return before.size !== after.size
+        || before.mtimeNs !== after.mtimeNs
+        || before.dev !== after.dev
+        || before.ino !== after.ino;
+}
+
+function listGameFiles(root, options = {}) {
+    const readdirSync = options.readdirSync || fs.readdirSync;
+    const files = [];
+    const directories = [root];
+    while (directories.length) {
+        const directory = directories.pop();
+        const beforeStats = fs.lstatSync(directory);
+        if (!beforeStats.isDirectory() || beforeStats.isSymbolicLink()) {
+            throw new Error('A directory changed while it was being scanned.');
+        }
+        const before = scanMetadata(directory);
+        const entries = readdirSync(directory, { withFileTypes: true });
+        for (const entry of entries) {
+            const absolute = path.join(directory, entry.name);
+            const stats = fs.lstatSync(absolute);
+            if (stats.isSymbolicLink()) continue;
+            if (stats.isDirectory()) directories.push(absolute);
+            else if (stats.isFile() && stats.nlink === 1) files.push(absolute);
+        }
+        const afterStats = fs.lstatSync(directory);
+        if (!afterStats.isDirectory() || afterStats.isSymbolicLink()
+            || scanMetadataChanged(before, scanMetadata(directory))) {
+            throw new Error('A directory changed while it was being scanned.');
+        }
+    }
+    return files;
+}
+
 function hashGameFile(gameRoot, relativePath, cache) {
     const { target, relative, stats } = safeGameFileMetadata(gameRoot, relativePath);
     const key = normalizedKey(relative);
@@ -121,5 +166,6 @@ module.exports = {
     emptyCache,
     loadHashCache,
     hashGameFile,
+    listGameFiles,
     saveHashCache
 };

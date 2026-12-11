@@ -5,24 +5,8 @@
 const fs = require('fs');
 const path = require('path');
 const { parentPort, workerData } = require('worker_threads');
-const { emptyCache, hashGameFile, saveHashCache } = require('../storage/GameHashCache');
+const { emptyCache, hashGameFile, listGameFiles, saveHashCache } = require('../storage/GameHashCache');
 const { runNativeHashWorker } = require('./NativeHashWorker');
-
-function listFiles(root) {
-    const files = [];
-    const directories = [root];
-    while (directories.length) {
-        const directory = directories.pop();
-        for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
-            const absolute = path.join(directory, entry.name);
-            const stats = fs.lstatSync(absolute);
-            if (stats.isSymbolicLink()) continue;
-            if (stats.isDirectory()) directories.push(absolute);
-            else if (stats.isFile() && stats.nlink === 1) files.push(absolute);
-        }
-    }
-    return files;
-}
 
 function runNodeFallback() {
     const root = path.resolve(workerData.root);
@@ -31,7 +15,7 @@ function runNodeFallback() {
         throw new Error('The game hash source is not a safe directory.');
     }
 
-    const files = listFiles(root);
+    const files = listGameFiles(root);
     const cache = emptyCache();
     files.forEach((file, index) => {
         const relative = path.relative(root, file);

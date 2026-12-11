@@ -11,6 +11,7 @@ const {
     emptyCache,
     loadHashCache,
     hashGameFile,
+    listGameFiles,
     saveHashCache
 } = require('../node/storage/GameHashCache');
 
@@ -30,6 +31,22 @@ function fixture() {
 }
 
 describe('Community game hash cache', () => {
+    it('rejects a directory mutated while it is being scanned', () => {
+        const data = fixture();
+        const originalReaddir = fs.readdirSync;
+        let mutated = false;
+        const readdirSync = (directory, options) => {
+            const entries = originalReaddir(directory, options);
+            if (!mutated && directory === data.game) {
+                mutated = true;
+                fs.writeFileSync(path.join(data.game, 'mutated.win'), 'new file');
+            }
+            return entries;
+        };
+
+        expect(() => listGameFiles(data.game, { readdirSync })).toThrow(/directory changed/i);
+    });
+
     it('stores hashes in the Community profile instead of beside game files', () => {
         const data = fixture();
         const cache = emptyCache();
