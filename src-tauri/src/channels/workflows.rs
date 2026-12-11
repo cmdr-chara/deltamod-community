@@ -74,8 +74,14 @@ fn game_definition(root: &Path, id: &str, channel: &'static str) -> Result<Value
     {
         return Err(error::invalid(channel));
     }
-    serde_json::from_slice(&fs::read(path).map_err(|_| error::internal())?)
-        .map_err(|_| error::internal())
+    let file_name = path.file_name().ok_or_else(|| error::invalid(channel))?;
+    let bytes = deltamod_tools_runtime::read_relative_regular_file(
+        &root.join("games"),
+        Path::new(file_name),
+        MAX_VDF_BYTES as u64,
+    )
+    .map_err(|_| error::internal())?;
+    serde_json::from_slice(&bytes).map_err(|_| error::internal())
 }
 
 fn platform_definitions(game: &Value) -> BTreeMap<String, PlatformDefinition> {
@@ -774,6 +780,28 @@ pub fn dispatch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn game_definition_rejects_hardlinked_packaged_json() {
+        let root = std::env::temp_dir().join(format!(
+            "deltamod-workflow-game-json-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(root.join("games")).unwrap();
+        let shared = root.join("shared.json");
+        fs::write(&shared, r#"{"platforms":{}}"#).unwrap();
+        let packaged = root.join("games/test.game.json");
+        fs::hard_link(&shared, &packaged).unwrap();
+        assert!(game_definition(&root, "test.game", "test").is_err());
+        fs::remove_file(&packaged).unwrap();
+        fs::write(&packaged, r#"{"platforms":{}}"#).unwrap();
+        assert!(game_definition(&root, "test.game", "test").is_ok());
+        let _ = fs::remove_dir_all(root);
+    }
 
     #[test]
     fn parses_modern_steam_library_paths() {

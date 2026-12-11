@@ -73,8 +73,12 @@ fn valid_game_folder(resource_root: &Path, selected: &Path, game_id: &str) -> bo
     {
         return false;
     }
-    let definition = resource_root.join("games").join(format!("{game_id}.json"));
-    let Ok(bytes) = fs::read(definition) else {
+    let file_name = format!("{game_id}.json");
+    let Ok(bytes) = deltamod_tools_runtime::read_relative_regular_file(
+        &resource_root.join("games"),
+        Path::new(&file_name),
+        1024 * 1024,
+    ) else {
         return false;
     };
     let Ok(game) = serde_json::from_slice::<GameDefinition>(&bytes) else {
@@ -456,7 +460,7 @@ pub fn dispatch<D: DialogBackend + ChoiceBackend>(
 
 #[cfg(test)]
 mod tests {
-    use super::html_alert;
+    use super::{html_alert, valid_game_folder};
     use deltamod_tauri_os_adapters::{AdapterError, ChoiceBackend};
     use serde_json::{json, Value};
 
@@ -480,6 +484,27 @@ mod tests {
             json!("Continue with this operation?"),
             json!([{"text":"Continue"},{"text":"Cancel"}]),
         ]
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn game_folder_validation_rejects_hardlinked_packaged_json() {
+        let root = std::env::temp_dir().join(format!(
+            "deltamod-dialog-game-json-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let resources = root.join("resources");
+        let selected = root.join("selected");
+        std::fs::create_dir_all(resources.join("games")).unwrap();
+        std::fs::create_dir_all(&selected).unwrap();
+        let shared = root.join("shared.json");
+        std::fs::write(&shared, r#"{"platforms":{}}"#).unwrap();
+        std::fs::hard_link(&shared, resources.join("games/test.game.json")).unwrap();
+        assert!(!valid_game_folder(&resources, &selected, "test.game"));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
