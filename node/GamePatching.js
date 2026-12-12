@@ -822,7 +822,7 @@ function syncParentDirectorySync(filePath) {
 
 function regularJournalFile(filePath) {
     const stat = fs.lstatSync(filePath);
-    if (!stat.isFile() || stat.isSymbolicLink()) {
+    if (!stat.isFile() || stat.isSymbolicLink() || (process.platform !== 'win32' && stat.nlink !== 1)) {
         throw new Error('The patch recovery journal is invalid; no game files were changed.');
     }
 }

@@ -1061,6 +1061,25 @@ describe('patch planning', () => {
         expect(() => restore(data.game)).toThrow(/journal is invalid/i);
     });
 
+    it('rejects a hardlinked journal backup instead of promoting it', () => {
+        if (process.platform === 'win32') return;
+        const data = fixture();
+        const journalPath = path.join(data.game, '.deltamod-community-patch-journal.json');
+        const shared = path.join(data.root, 'shared-journal');
+        fs.writeFileSync(shared, JSON.stringify({
+            schemaVersion: 1,
+            transactionId: '123-456',
+            state: 'patched',
+            operations: []
+        }));
+        fs.linkSync(shared, `${journalPath}.bak`);
+
+        expect(() => restore(data.game)).toThrow(/journal is invalid/i);
+        expect(fs.existsSync(journalPath)).toBe(false);
+        expect(fs.lstatSync(`${journalPath}.bak`).nlink).toBe(2);
+        expect(fs.existsSync(shared)).toBe(true);
+    });
+
     it('recovers a durable journal backup when the primary journal is missing', () => {
         const data = fixture();
         const target = path.join(data.game, 'data', 'target.txt');
