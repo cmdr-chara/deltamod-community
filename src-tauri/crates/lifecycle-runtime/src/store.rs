@@ -35,12 +35,14 @@ use thiserror::Error;
 
 mod frames;
 mod journal;
+mod records;
 mod recovery;
 mod retention;
 mod state;
 mod transactions;
 
 use frames::{encode_compacted_state_frame, encode_state_frame, replay_frames};
+use records::*;
 
 pub use transactions::DurableMutationGuard;
 
@@ -243,137 +245,6 @@ pub struct StoreLogCompaction {
     pub bytes_before: u64,
     pub bytes_after: u64,
     pub store_sequence: u64,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct EncodedManifest {
-    ledger: String,
-    records: Vec<String>,
-}
-
-impl EncodedManifest {
-    fn encode(manifest: &InstallationManifest) -> Result<Self, StoreError> {
-        Ok(Self {
-            ledger: serde_json::to_string(&manifest.ledger)?,
-            records: manifest
-                .records
-                .iter()
-                .map(serde_json::to_string)
-                .collect::<Result<_, _>>()?,
-        })
-    }
-
-    fn decode(&self) -> Result<InstallationManifest, StoreError> {
-        let ledger = decode_current::<InstallationClaimsLedger>(self.ledger.as_bytes())?;
-        let records = self
-            .records
-            .iter()
-            .map(|record| decode_current(record.as_bytes()).map_err(StoreError::from))
-            .collect::<Result<Vec<_>, _>>()?;
-        InstallationManifest::new(records, ledger).map_err(StoreError::from)
-    }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct StoredGeneration {
-    generation_id: String,
-    installation_id: String,
-    operation_id: String,
-    previous_manifest: Option<EncodedManifest>,
-    target_manifest: EncodedManifest,
-    started_at_ms: u64,
-    completed_at_ms: Option<u64>,
-    #[serde(default)]
-    completion_sequence: Option<u64>,
-    #[serde(default)]
-    size_bytes: Option<u64>,
-    #[serde(default)]
-    last_accessed_at_ms: Option<u64>,
-    #[serde(default)]
-    storage: Option<RecoveryGenerationStorage>,
-    viable: bool,
-    pinned: bool,
-    #[serde(default)]
-    protected_by_operations: BTreeSet<String>,
-    #[serde(default)]
-    manifest_only_observations: Vec<ObservationSnapshot>,
-    #[serde(default)]
-    previous_active_profile: Option<ActiveProfilePointer>,
-    #[serde(default)]
-    target_active_profile: Option<ActiveProfilePointer>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct StoredProfileSwitchCommit {
-    operation_id: String,
-    plan_fingerprint: String,
-    previous: Option<ActiveProfilePointer>,
-    target: ActiveProfilePointer,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct PersistedStoreIdentity {
-    root: StableObjectIdentity,
-    lock: StableObjectIdentity,
-    log: StableObjectIdentity,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct PersistedState {
-    version: u32,
-    store_sequence: u64,
-    #[serde(default)]
-    trusted_time_floor_ms: u64,
-    #[serde(default)]
-    store_identity: Option<PersistedStoreIdentity>,
-    next_fencing_tokens: BTreeMap<String, u64>,
-    operations: BTreeMap<String, String>,
-    idempotency: BTreeMap<String, String>,
-    active_leases: BTreeMap<String, OperationLease>,
-    journals: BTreeMap<String, String>,
-    manifests: BTreeMap<String, EncodedManifest>,
-    pending_manifests: BTreeMap<String, EncodedManifest>,
-    generations: BTreeMap<String, StoredGeneration>,
-    #[serde(default)]
-    pending_generation_deletions: BTreeMap<String, PendingRecoveryDeletion>,
-    #[serde(default)]
-    active_profiles: BTreeMap<String, ActiveProfilePointer>,
-    #[serde(default)]
-    profile_switch_commits: BTreeMap<String, StoredProfileSwitchCommit>,
-}
-
-impl Default for PersistedState {
-    fn default() -> Self {
-        Self {
-            version: STORE_VERSION,
-            store_sequence: 0,
-            trusted_time_floor_ms: 0,
-            store_identity: None,
-            next_fencing_tokens: BTreeMap::new(),
-            operations: BTreeMap::new(),
-            idempotency: BTreeMap::new(),
-            active_leases: BTreeMap::new(),
-            journals: BTreeMap::new(),
-            manifests: BTreeMap::new(),
-            pending_manifests: BTreeMap::new(),
-            generations: BTreeMap::new(),
-            pending_generation_deletions: BTreeMap::new(),
-            active_profiles: BTreeMap::new(),
-            profile_switch_commits: BTreeMap::new(),
-        }
-    }
-}
-
-#[derive(Debug)]
-struct StoreIdentityBinding {
-    root: StableObjectIdentity,
-    lock: Mutex<Option<StableObjectIdentity>>,
-    log: Mutex<Option<StableObjectIdentity>>,
 }
 
 pub struct DurableLifecycleStore {
