@@ -188,6 +188,21 @@ fn publish(
     Ok(response)
 }
 
+fn rename_reference_tree(source: &Path, destination: &Path) -> Result<(), String> {
+    let parent = destination.parent().ok_or_else(error::internal)?;
+    if source.parent() != Some(parent) {
+        return Err(error::internal());
+    }
+    let source_name = source.file_name().ok_or_else(error::internal)?;
+    let destination_name = destination.file_name().ok_or_else(error::internal)?;
+    deltamod_tools_runtime::rename_owned_tree(
+        parent,
+        Path::new(source_name),
+        Path::new(destination_name),
+    )
+    .map_err(|_| error::internal())
+}
+
 /// Copies into a private sibling folder first, so a failed or partial copy never
 /// replaces a working set. On APFS `fs::copy` clones, using almost no space.
 fn stage_and_publish(
@@ -214,14 +229,14 @@ fn stage_and_publish(
     }
     if root.exists() {
         let retired = staging.with_extension("old");
-        fs::rename(root, &retired).map_err(|_| error::internal())?;
-        if fs::rename(staging, root).is_err() {
-            let _ = fs::rename(&retired, root);
+        rename_reference_tree(root, &retired)?;
+        if rename_reference_tree(staging, root).is_err() {
+            let _ = rename_reference_tree(&retired, root);
             return Err(error::internal());
         }
         let _ = fs::remove_dir_all(retired);
     } else {
-        fs::rename(staging, root).map_err(|_| error::internal())?;
+        rename_reference_tree(staging, root)?;
     }
     Ok(())
 }
@@ -389,6 +404,21 @@ mod tests {
             stage_and_publish(&source, &files, &dir.join("reference-files/.stage"), &root).is_err()
         );
         assert!(!root.exists());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn reference_tree_rename_never_overwrites_a_collision() {
+        let dir = std::env::temp_dir().join(format!("deltamod-ref-{}", uuid::Uuid::new_v4()));
+        let source = dir.join("staged");
+        let destination = dir.join("target");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("data.win"), b"replacement").unwrap();
+        fs::write(&destination, b"preserved").unwrap();
+
+        assert!(rename_reference_tree(&source, &destination).is_err());
+        assert_eq!(fs::read(&destination).unwrap(), b"preserved");
+        assert!(source.join("data.win").exists());
         let _ = fs::remove_dir_all(dir);
     }
 
