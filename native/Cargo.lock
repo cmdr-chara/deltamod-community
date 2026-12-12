@@ -72,6 +72,7 @@ dependencies = [
 name = "deltamod-native-core"
 version = "0.1.0"
 dependencies = [
+ "deltamod-windows-cross-rename",
  "fence-windows",
  "rustix",
  "serde",
@@ -105,6 +106,13 @@ dependencies = [
  "deltamod-native-core",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "deltamod-windows-cross-rename"
+version = "0.1.0"
+dependencies = [
+ "windows-sys",
 ]
 
 [[package]]

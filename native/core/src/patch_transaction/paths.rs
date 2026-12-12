@@ -190,18 +190,48 @@ pub(super) fn rename_noreplace_within(
     .map_err(|error| TransactionError::Io(io::Error::from_raw_os_error(error.raw_os_error())))
 }
 
-#[cfg(not(all(
-    unix,
-    any(target_os = "linux", target_os = "android", target_vendor = "apple")
+#[cfg(windows)]
+pub(super) fn rename_noreplace_within(
+    root: &Path,
+    from: &Path,
+    to: &Path,
+) -> Result<(), TransactionError> {
+    let empty = Path::new("");
+    let source_name = from.file_name().ok_or(TransactionError::Invalid)?;
+    let target_name = to.file_name().ok_or(TransactionError::Invalid)?;
+    let source_parent = root.join(from.parent().unwrap_or(empty));
+    let target_parent = root.join(to.parent().unwrap_or(empty));
+    // Handle-relative no-replace rename: the moving node is opened relative to
+    // its parent without following reparse points and the destination is never
+    // replaced. Ancestor components still resolve by path because this workspace
+    // does not pin them without delete sharing; unlike the previous best-effort
+    // rename, a substituted leaf or occupied destination now fails closed.
+    deltamod_windows_cross_rename::rename_across_directories_noreplace(
+        &source_parent,
+        source_name,
+        &target_parent,
+        target_name,
+        None,
+    )
+    .map_err(|error| TransactionError::Io(io::Error::other(error.to_string())))
+}
+
+#[cfg(not(any(
+    windows,
+    all(
+        unix,
+        any(target_os = "linux", target_os = "android", target_vendor = "apple")
+    )
 )))]
 pub(super) fn rename_noreplace_within(
     root: &Path,
     from: &Path,
     to: &Path,
 ) -> Result<(), TransactionError> {
-    // Windows and less common Unix targets keep the prior best-effort behavior:
-    // this workspace does not yet have a portable cross-parent no-replace rename
-    // there. Linux, Android, and Apple targets use the strict implementation above.
+    // Less common Unix targets keep the prior best-effort behavior: this
+    // workspace does not yet have a portable cross-parent no-replace rename
+    // there. Linux, Android, Apple, and Windows targets use strict
+    // implementations above.
     fs::rename(root.join(from), root.join(to)).map_err(TransactionError::Io)
 }
 
