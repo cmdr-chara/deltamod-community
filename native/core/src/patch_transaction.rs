@@ -129,6 +129,131 @@ fn safe_parent(path: &Path) -> Result<(), TransactionError> {
     Ok(())
 }
 
+#[cfg(all(
+    unix,
+    any(target_os = "linux", target_os = "android", target_vendor = "apple")
+))]
+fn linked_component_exists(root: &Path, relative_parent: &Path) -> Result<bool, TransactionError> {
+    if fs::symlink_metadata(root)?.file_type().is_symlink() {
+        return Ok(true);
+    }
+    let mut current = root.to_path_buf();
+    for component in relative_parent.components() {
+        current.push(component.as_os_str());
+        match fs::symlink_metadata(&current) {
+            Ok(metadata) if metadata.file_type().is_symlink() => return Ok(true),
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(TransactionError::Io(error)),
+        }
+    }
+    Ok(false)
+}
+
+#[cfg(all(
+    unix,
+    any(target_os = "linux", target_os = "android", target_vendor = "apple")
+))]
+fn rename_following_validated_internal_links(
+    root: &Path,
+    from: &Path,
+    to: &Path,
+) -> Result<(), TransactionError> {
+    let canonical_root = fs::canonicalize(root)?;
+    let source_path = root.join(from);
+    let target_path = root.join(to);
+    validate_existing_ancestors(&canonical_root, &source_path)?;
+    validate_existing_ancestors(&canonical_root, &target_path)?;
+    fs::rename(source_path, target_path).map_err(TransactionError::Io)
+}
+
+#[cfg(all(
+    unix,
+    any(target_os = "linux", target_os = "android", target_vendor = "apple")
+))]
+fn open_relative_parent(
+    root: &Path,
+    relative: &Path,
+) -> Result<(rustix::fd::OwnedFd, std::ffi::OsString), TransactionError> {
+    use rustix::fs::{Mode, OFlags};
+
+    let names: Vec<_> = relative
+        .components()
+        .map(|component| component.as_os_str().to_owned())
+        .collect();
+    if names.is_empty() {
+        return Err(TransactionError::Invalid);
+    }
+    let mut directory = rustix::fs::open(
+        root,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|error| TransactionError::Io(io::Error::from_raw_os_error(error.raw_os_error())))?;
+    for name in &names[..names.len() - 1] {
+        directory = rustix::fs::openat(
+            &directory,
+            name,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|error| {
+            TransactionError::Io(io::Error::from_raw_os_error(error.raw_os_error()))
+        })?;
+    }
+    Ok((directory, names[names.len() - 1].clone()))
+}
+
+#[cfg(all(
+    unix,
+    any(target_os = "linux", target_os = "android", target_vendor = "apple")
+))]
+fn rename_noreplace_within(root: &Path, from: &Path, to: &Path) -> Result<(), TransactionError> {
+    let empty = Path::new("");
+    let source_parent_relative = from.parent().unwrap_or(empty);
+    let target_parent_relative = to.parent().unwrap_or(empty);
+    // Internal links are part of the established journal contract. Use the
+    // legacy following rename only for paths that visibly contain one, after
+    // revalidating that their nearest ancestors remain inside the game root.
+    if linked_component_exists(root, source_parent_relative)?
+        || linked_component_exists(root, target_parent_relative)?
+    {
+        return rename_following_validated_internal_links(root, from, to);
+    }
+
+    let (source_parent, source_name) = open_relative_parent(root, from)?;
+    let (target_parent, target_name) = open_relative_parent(root, to)?;
+    rustix::fs::renameat_with(
+        &source_parent,
+        source_name,
+        &target_parent,
+        target_name,
+        rustix::fs::RenameFlags::NOREPLACE,
+    )
+    .map_err(|error| TransactionError::Io(io::Error::from_raw_os_error(error.raw_os_error())))
+}
+
+#[cfg(not(all(
+    unix,
+    any(target_os = "linux", target_os = "android", target_vendor = "apple")
+)))]
+fn rename_noreplace_within(root: &Path, from: &Path, to: &Path) -> Result<(), TransactionError> {
+    // Windows and less common Unix targets keep the prior best-effort behavior:
+    // this workspace does not yet have a portable cross-parent no-replace rename
+    // there. Linux, Android, and Apple targets use the strict implementation above.
+    fs::rename(root.join(from), root.join(to)).map_err(TransactionError::Io)
+}
+
+fn rename_noreplace_in_root(root: &Path, from: &Path, to: &Path) -> Result<(), TransactionError> {
+    let from_relative = from
+        .strip_prefix(root)
+        .map_err(|_| TransactionError::Invalid)?;
+    let to_relative = to
+        .strip_prefix(root)
+        .map_err(|_| TransactionError::Invalid)?;
+    rename_noreplace_within(root, from_relative, to_relative)
+}
+
 fn valid_transaction_id(value: &str) -> bool {
     let Some((timestamp, process)) = value.split_once('-') else {
         return false;
@@ -641,7 +766,7 @@ pub fn backup(
             return Err(TransactionError::Invalid);
         }
         safe_parent(&target)?;
-        fs::rename(&target, &backup)?;
+        rename_noreplace_in_root(game_root, &target, &backup)?;
         journal
             .operations
             .last_mut()
@@ -698,7 +823,7 @@ pub fn restore(
                 fs::remove_file(&target)?;
             }
             safe_parent(&target)?;
-            fs::rename(&backup, &target)?;
+            rename_noreplace_in_root(game_root, &backup, &target)?;
         } else if let Ok(metadata) = fs::symlink_metadata(&target) {
             if metadata.file_type().is_symlink() || !metadata.is_file() {
                 return Err(TransactionError::Invalid);

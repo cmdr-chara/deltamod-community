@@ -501,3 +501,46 @@ fn linked_primary_journal_is_invalid_not_missing() {
     let error = load_journal(&journal_path).unwrap_err();
     assert!(matches!(error, TransactionError::Invalid));
 }
+
+#[cfg(all(
+    unix,
+    any(target_os = "linux", target_os = "android", target_vendor = "apple")
+))]
+#[test]
+fn transaction_renames_never_replace_existing_target() {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir_all(root.path().join("backup/nested")).unwrap();
+    fs::create_dir_all(root.path().join("game/nested")).unwrap();
+    let source = root.path().join("backup/nested/data.win");
+    let target = root.path().join("game/nested/data.win");
+    fs::write(&source, b"backup").unwrap();
+    fs::write(&target, b"target").unwrap();
+
+    assert!(rename_noreplace_in_root(root.path(), &source, &target).is_err());
+    assert_eq!(fs::read(&source).unwrap(), b"backup");
+    assert_eq!(fs::read(&target).unwrap(), b"target");
+
+    fs::remove_file(&target).unwrap();
+    rename_noreplace_in_root(root.path(), &source, &target).unwrap();
+    assert!(!source.exists());
+    assert_eq!(fs::read(&target).unwrap(), b"backup");
+}
+
+#[cfg(all(
+    unix,
+    any(target_os = "linux", target_os = "android", target_vendor = "apple")
+))]
+#[test]
+fn transaction_renames_still_support_internal_linked_ancestors() {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir_all(root.path().join("real")).unwrap();
+    fs::create_dir_all(root.path().join("target-parent")).unwrap();
+    std::os::unix::fs::symlink(root.path().join("real"), root.path().join("linked")).unwrap();
+    let source = root.path().join("linked/data.win");
+    let target = root.path().join("target-parent/data.win");
+    fs::write(&source, b"backup").unwrap();
+
+    rename_noreplace_in_root(root.path(), &source, &target).unwrap();
+    assert!(!source.exists());
+    assert_eq!(fs::read(&target).unwrap(), b"backup");
+}
