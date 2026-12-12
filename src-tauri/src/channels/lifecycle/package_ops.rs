@@ -105,7 +105,13 @@ pub(super) fn ensure_package_snapshot(
                 return Err(error::internal());
             }
         }
-        match fs::rename(&temporary, &target) {
+        let temporary_name = temporary.file_name().ok_or_else(error::internal)?;
+        let target_name = target.file_name().ok_or_else(error::internal)?;
+        match deltamod_tools_runtime::rename_owned_tree(
+            &cache_root,
+            Path::new(temporary_name),
+            Path::new(target_name),
+        ) {
             Ok(()) => {}
             Err(_) if target.is_dir() => {}
             Err(_) => return Err(error::internal()),

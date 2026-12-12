@@ -1,8 +1,13 @@
 use super::{ImportError, Manifest};
 use deltamod_tools_runtime::{read_relative_regular_file, SecurePathError};
 use std::fs;
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::Path;
+
+fn rename_wrapper_icon(root: &Path) -> Result<(), ImportError> {
+    deltamod_tools_runtime::rename_owned_entry(root, Path::new("_icon.png"), Path::new("icon.png"))
+        .map_err(|error| ImportError::Io(io::Error::other(error)))
+}
 
 fn is_not_found(error: &SecurePathError) -> bool {
     matches!(
@@ -78,7 +83,7 @@ pub(super) fn normalize_legacy_manifest(root: &Path, max_bytes: u64) -> Result<(
     )?;
     if canonical_manifest.is_some() {
         if !icon_path.exists() && wrapper_icon_path.exists() {
-            fs::rename(wrapper_icon_path, icon_path)?;
+            rename_wrapper_icon(root)?;
         }
         return Ok(());
     }
@@ -150,7 +155,7 @@ pub(super) fn normalize_legacy_manifest(root: &Path, max_bytes: u64) -> Result<(
         .map_err(|error| error.error)?;
     fs::remove_file(source_path)?;
     if !icon_path.exists() && wrapper_icon_path.exists() {
-        fs::rename(wrapper_icon_path, icon_path)?;
+        rename_wrapper_icon(root)?;
     }
     Ok(())
 }
