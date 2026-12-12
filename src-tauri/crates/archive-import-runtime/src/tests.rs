@@ -741,6 +741,7 @@ fn seven_zip_solid_extraction_rejects_corruption_and_declared_size_overrun() {
     let mut plan = inventory(
         archive.path(),
         ArchiveFormat::SevenZip,
+        None,
         SEVEN_SOLID_FIXTURE.len() as u64,
         Limits::default(),
         &|| false,

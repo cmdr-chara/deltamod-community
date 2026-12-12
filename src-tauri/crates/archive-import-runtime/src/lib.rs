@@ -273,6 +273,18 @@ fn decode_lzma<C: Fn() -> bool>(
     Ok(decoded)
 }
 
+fn decode_lzma_once<C: Fn() -> bool>(
+    archive: &Path,
+    format: ArchiveFormat,
+    limits: Limits,
+    cancelled: &C,
+) -> Result<Option<tempfile::NamedTempFile>, ImportError> {
+    if format != ArchiveFormat::TarLzma {
+        return Ok(None);
+    }
+    decode_lzma(archive, limits.max_expanded_bytes, cancelled).map(Some)
+}
+
 pub fn detect_format(path: &Path) -> Result<ArchiveFormat, ImportError> {
     let mut file = File::open(path)?;
     let mut signature = [0_u8; 8];
@@ -339,7 +351,15 @@ pub fn stage_mod_archive<C: Fn() -> bool>(
     }
     let staging_parent = fs::canonicalize(staging_parent)?;
     let format = detect_format(archive)?;
-    let inventory = inventory(archive, format, source.len(), limits, &cancelled)?;
+    let decoded_lzma = decode_lzma_once(archive, format, limits, &cancelled)?;
+    let inventory = inventory(
+        archive,
+        format,
+        decoded_lzma.as_ref(),
+        source.len(),
+        limits,
+        &cancelled,
+    )?;
     let source_after_inventory = fs::metadata(archive)?;
     if source_after_inventory.len() != source.len()
         || source_after_inventory.modified().ok() != source.modified().ok()
@@ -352,6 +372,7 @@ pub fn stage_mod_archive<C: Fn() -> bool>(
     extract(
         archive,
         format,
+        decoded_lzma.as_ref(),
         &inventory,
         staging.path(),
         limits,
@@ -420,7 +441,15 @@ pub fn import_game_archive<C: Fn() -> bool>(
     }
     let parent = fs::canonicalize(parent)?;
     let format = detect_format(archive)?;
-    let inventory = inventory(archive, format, source.len(), limits, &cancelled)?;
+    let decoded_lzma = decode_lzma_once(archive, format, limits, &cancelled)?;
+    let inventory = inventory(
+        archive,
+        format,
+        decoded_lzma.as_ref(),
+        source.len(),
+        limits,
+        &cancelled,
+    )?;
     let after = fs::metadata(archive)?;
     if after.len() != source.len() || after.modified().ok() != source.modified().ok() {
         return Err(ImportError::InvalidSource);
@@ -429,6 +458,7 @@ pub fn import_game_archive<C: Fn() -> bool>(
     extract(
         archive,
         format,
+        decoded_lzma.as_ref(),
         &inventory,
         staging.path(),
         limits,
@@ -502,7 +532,15 @@ where
     }
     let parent = fs::canonicalize(parent)?;
     let format = detect_format(archive)?;
-    let inventory = inventory(archive, format, source.len(), limits, &cancelled)?;
+    let decoded_lzma = decode_lzma_once(archive, format, limits, &cancelled)?;
+    let inventory = inventory(
+        archive,
+        format,
+        decoded_lzma.as_ref(),
+        source.len(),
+        limits,
+        &cancelled,
+    )?;
     let after = fs::metadata(archive)?;
     if after.len() != source.len() || after.modified().ok() != source.modified().ok() {
         return Err(ImportError::InvalidSource);
@@ -513,6 +551,7 @@ where
     extract(
         archive,
         format,
+        decoded_lzma.as_ref(),
         &inventory,
         staging.path(),
         limits,
@@ -591,7 +630,15 @@ where
     }
 
     let format = detect_format(archive)?;
-    let inventory = inventory(archive, format, source.len(), limits, &cancelled)?;
+    let decoded_lzma = decode_lzma_once(archive, format, limits, &cancelled)?;
+    let inventory = inventory(
+        archive,
+        format,
+        decoded_lzma.as_ref(),
+        source.len(),
+        limits,
+        &cancelled,
+    )?;
     let source_after_inventory = fs::metadata(archive)?;
     if source_after_inventory.len() != source.len()
         || source_after_inventory.modified().ok() != source.modified().ok()
@@ -607,6 +654,7 @@ where
     extract(
         archive,
         format,
+        decoded_lzma.as_ref(),
         &inventory,
         staging.path(),
         limits,

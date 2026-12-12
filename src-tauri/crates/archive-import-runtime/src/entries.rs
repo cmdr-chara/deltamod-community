@@ -1,6 +1,6 @@
 use super::{
-    check_cancelled, clone_file_at_start, decode_lzma, ArchiveFormat, EntryKind, EntryPlan,
-    ImportError, Inventory, Limits, COPY_BUFFER_BYTES,
+    check_cancelled, clone_file_at_start, ArchiveFormat, EntryKind, EntryPlan, ImportError,
+    Inventory, Limits, COPY_BUFFER_BYTES,
 };
 use flate2::read::GzDecoder;
 use sevenz_rust2::{Archive as SevenArchive, ArchiveReader as SevenReader, Password};
@@ -136,6 +136,7 @@ fn finish_inventory(
 pub(super) fn inventory(
     archive: &Path,
     format: ArchiveFormat,
+    decoded_lzma: Option<&tempfile::NamedTempFile>,
     archive_bytes: u64,
     limits: Limits,
     cancelled: &impl Fn() -> bool,
@@ -148,7 +149,7 @@ pub(super) fn inventory(
             cancelled,
         )?,
         ArchiveFormat::TarLzma => {
-            let decoded = decode_lzma(archive, limits.max_expanded_bytes, cancelled)?;
+            let decoded = decoded_lzma.ok_or(ImportError::Unsupported)?;
             inventory_tar(clone_file_at_start(decoded.as_file())?, limits, cancelled)?
         }
         ArchiveFormat::SevenZip => inventory_seven(archive, limits, cancelled)?,
@@ -316,6 +317,7 @@ fn validate_seven_block_ratios(
 pub(super) fn extract(
     archive: &Path,
     format: ArchiveFormat,
+    decoded_lzma: Option<&tempfile::NamedTempFile>,
     inventory: &Inventory,
     staging: &Path,
     limits: Limits,
@@ -331,7 +333,7 @@ pub(super) fn extract(
             cancelled,
         ),
         ArchiveFormat::TarLzma => {
-            let decoded = decode_lzma(archive, limits.max_expanded_bytes, cancelled)?;
+            let decoded = decoded_lzma.ok_or(ImportError::Unsupported)?;
             extract_tar(
                 clone_file_at_start(decoded.as_file())?,
                 inventory,
