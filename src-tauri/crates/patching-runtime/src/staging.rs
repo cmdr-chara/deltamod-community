@@ -19,9 +19,11 @@ use std::{
 
 mod g3m;
 mod preconditions;
+mod workspace;
 
 use g3m::{g3m_groups, run_g3m_group};
 use preconditions::{capture_target_precondition, verify_target_precondition};
+use workspace::{operation_paths, verify_workspace_path};
 
 pub const MAX_STAGED_ARTIFACT_BYTES: u64 = MAX_PATCH_SOURCE_BYTES;
 pub const MAX_STAGED_TOTAL_BYTES: u64 = MAX_PATCH_TOTAL_SOURCE_BYTES;
@@ -758,65 +760,6 @@ pub(super) fn target_requires_reference(original: &Path, mapped: &Path) -> bool 
         .is_some_and(|(from, to)| {
             from.to_string_lossy().to_lowercase() == to.to_string_lossy().to_lowercase()
         })
-}
-
-fn operation_paths(workspace: &Path, index: usize) -> Result<(PathBuf, PathBuf), StagingError> {
-    let operation = workspace.join(format!("operation-{index:05}"));
-    let output_directory = operation.join("output");
-    fs::create_dir(&operation).map_err(StagingError::io)?;
-    fs::create_dir(&output_directory).map_err(StagingError::io)?;
-    inspect_directory_identity(&operation)
-        .map_err(|error| StagingError::from_secure(error, StagingErrorCode::WorkspaceChanged))?;
-    inspect_directory_identity(&output_directory)
-        .map_err(|error| StagingError::from_secure(error, StagingErrorCode::WorkspaceChanged))?;
-    let output = output_directory.join("artifact");
-    Ok((output_directory, output))
-}
-
-fn verify_workspace_path(
-    workspace: &Path,
-    output_directory: &Path,
-    expected: &Path,
-) -> Result<(), StagingError> {
-    let relative = expected.strip_prefix(workspace).map_err(|_| {
-        StagingError::new(
-            StagingErrorCode::WorkspaceChanged,
-            Some(PatchMechanism::Internal),
-        )
-    })?;
-    if relative
-        .components()
-        .any(|component| !matches!(component, Component::Normal(_)))
-    {
-        return Err(StagingError::new(
-            StagingErrorCode::WorkspaceChanged,
-            Some(PatchMechanism::Internal),
-        ));
-    }
-    let mut current = workspace.to_path_buf();
-    for component in relative.parent().unwrap_or(Path::new("")).components() {
-        current.push(component.as_os_str());
-        inspect_directory_identity(&current).map_err(|error| {
-            StagingError::from_secure(error, StagingErrorCode::WorkspaceChanged)
-        })?;
-    }
-    if current != output_directory {
-        return Err(StagingError::new(
-            StagingErrorCode::WorkspaceChanged,
-            Some(PatchMechanism::Internal),
-        ));
-    }
-    let entries = fs::read_dir(output_directory)
-        .map_err(StagingError::io)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(StagingError::io)?;
-    if entries.len() != 1 || entries[0].path() != expected {
-        return Err(StagingError::new(
-            StagingErrorCode::InvalidOutput,
-            Some(PatchMechanism::Internal),
-        ));
-    }
-    Ok(())
 }
 
 fn target_key(target: &str, platform: PatchPlatform) -> String {
