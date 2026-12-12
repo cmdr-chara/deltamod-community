@@ -1078,6 +1078,31 @@ fn recovery_retains_replacement_when_publication_completed() {
 }
 
 #[test]
+fn recovery_never_unlinks_a_hardlinked_journal() {
+    let root = tempfile::tempdir().unwrap();
+    let destination = root.path().join("example.safe");
+    let backup = root.path().join(".mod-backup-test");
+    fs::create_dir(&destination).unwrap();
+    fs::create_dir(&backup).unwrap();
+    fs::write(destination.join("value"), b"new").unwrap();
+    fs::write(backup.join("value"), b"old").unwrap();
+    let journal = commit_journal_fixture(
+        root.path(),
+        "example.safe",
+        ".mod-backup-test",
+        ".mod-commit-test",
+    );
+    let victim = root.path().join("victim.json");
+    fs::hard_link(&journal, &victim).unwrap();
+
+    assert_eq!(recover_interrupted_mod_commits(root.path()).unwrap(), 0);
+    assert!(journal.exists());
+    assert!(victim.exists());
+    assert!(backup.exists());
+    assert_eq!(fs::read(destination.join("value")).unwrap(), b"new");
+}
+
+#[test]
 fn recovery_preserves_backup_when_destination_conflicts_with_unpublished_source() {
     let root = tempfile::tempdir().unwrap();
     let destination = root.path().join("example.safe");

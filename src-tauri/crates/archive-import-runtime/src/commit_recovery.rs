@@ -96,6 +96,21 @@ fn remove_owned_commit_tree(path: &Path) -> Result<(), ImportError> {
         .map_err(|error| ImportError::Io(io::Error::other(error)))
 }
 
+fn remove_owned_commit_journal(path: &Path) -> Result<(), ImportError> {
+    let Some(parent) = path.parent() else {
+        return Err(ImportError::Destination(
+            "mod replacement journal path is invalid",
+        ));
+    };
+    let Some(name) = path.file_name() else {
+        return Err(ImportError::Destination(
+            "mod replacement journal path is invalid",
+        ));
+    };
+    deltamod_tools_runtime::remove_owned_file(parent, Path::new(name))
+        .map_err(|error| ImportError::Io(io::Error::other(error)))
+}
+
 fn lstat_or_none(path: &Path) -> Result<Option<fs::Metadata>, ImportError> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => Ok(Some(metadata)),
@@ -191,7 +206,7 @@ fn recover_commit_journal(root: &Path, journal_path: &Path) -> Result<bool, Impo
             ));
         }
     }
-    fs::remove_file(journal_path)?;
+    remove_owned_commit_journal(journal_path)?;
     Ok(true)
 }
 
@@ -300,13 +315,13 @@ where
     let backup_path = backup.keep();
     let journal = write_commit_journal(parent, &source, destination, &backup_path)?;
     if let Err(error) = rename_commit_tree(destination, &backup_path) {
-        let _ = fs::remove_file(&journal);
+        let _ = remove_owned_commit_journal(&journal);
         return Err(error);
     }
     if let Err(error) = rename_commit_tree(&source, destination) {
         if rename_commit_tree(&backup_path, destination).is_ok() {
             let _ = remove_owned_commit_tree(&source);
-            let _ = fs::remove_file(&journal);
+            let _ = remove_owned_commit_journal(&journal);
         }
         return Err(error);
     }
@@ -315,7 +330,7 @@ where
     // cleanup failure cannot be reported as an installation failure. Retain
     // the journal in that case so startup recovery can finish the cleanup.
     if cleanup_backup(&backup_path).is_ok() {
-        let _ = fs::remove_file(&journal);
+        let _ = remove_owned_commit_journal(&journal);
     }
     Ok(())
 }
