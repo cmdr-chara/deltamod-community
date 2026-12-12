@@ -13,7 +13,7 @@ use deltamod_product_contracts::{
 };
 use deltamod_tools_runtime::{
     copy_relative_regular_file_to_open_file_verified, copy_relative_regular_file_verified,
-    inspect_regular_file,
+    inspect_regular_file, read_relative_regular_file,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -1310,10 +1310,11 @@ fn scan_workspaces(
         {
             return Err(FilesystemBoundaryError::UnsafeAlias);
         }
-        let marker: WorkspaceMarker = serde_json::from_slice(
-            &fs::read(&marker_path).map_err(|_| FilesystemBoundaryError::Io)?,
-        )
-        .map_err(|_| FilesystemBoundaryError::VerificationFailed)?;
+        let marker_bytes =
+            read_relative_regular_file(&path, Path::new(WORKSPACE_MARKER), 16 * 1024)
+                .map_err(map_secure)?;
+        let marker: WorkspaceMarker = serde_json::from_slice(&marker_bytes)
+            .map_err(|_| FilesystemBoundaryError::VerificationFailed)?;
         if marker.schema_version != 1
             || !valid_workspace_id(&marker.operation_id, 128)
             || !valid_workspace_id(&marker.recovery_generation_id, 128)
@@ -1405,8 +1406,11 @@ fn read_workspace_marker(path: &Path) -> Result<WorkspaceMarker, FilesystemBound
     {
         return Err(FilesystemBoundaryError::UnsafeAlias);
     }
-    serde_json::from_slice(&fs::read(path).map_err(|_| FilesystemBoundaryError::Io)?)
-        .map_err(|_| FilesystemBoundaryError::VerificationFailed)
+    let parent = path.parent().ok_or(FilesystemBoundaryError::Io)?;
+    let name = path.file_name().ok_or(FilesystemBoundaryError::Io)?;
+    let bytes =
+        read_relative_regular_file(parent, Path::new(name), 16 * 1024).map_err(map_secure)?;
+    serde_json::from_slice(&bytes).map_err(|_| FilesystemBoundaryError::VerificationFailed)
 }
 
 fn verify_workspace_marker(
@@ -1934,6 +1938,33 @@ mod persisted_root_tests {
         ));
         assert!(!game.join("parent/new.dat").exists());
         assert!(!game.join("previous-parent/new.dat").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hardlinked_workspace_markers_are_rejected() {
+        let root = tempfile::tempdir().unwrap();
+        let operation = root.path().join("operation");
+        fs::create_dir(&operation).unwrap();
+        let marker_path = operation.join(WORKSPACE_MARKER);
+        write_workspace_marker(
+            &operation,
+            &WorkspaceMarker {
+                schema_version: 1,
+                operation_id: "operation-1".into(),
+                recovery_generation_id: "generation-1".into(),
+            },
+        )
+        .unwrap();
+        assert!(read_workspace_marker(&marker_path).is_ok());
+
+        let shared = root.path().join("shared-marker.json");
+        fs::rename(&marker_path, &shared).unwrap();
+        fs::hard_link(&shared, &marker_path).unwrap();
+        assert!(matches!(
+            read_workspace_marker(&marker_path),
+            Err(FilesystemBoundaryError::UnsafeAlias)
+        ));
     }
 
     #[test]
