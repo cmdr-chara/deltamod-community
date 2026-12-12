@@ -683,9 +683,20 @@ where
 
 fn write_identity(root: &Path, destination: &Path) -> Result<(), ImportError> {
     let existing = destination.join("__deltaID.json");
-    let identity = fs::read(&existing)
-        .ok()
-        .filter(|bytes| bytes.len() <= 64 * 1024)
+    let existing_bytes = match fs::symlink_metadata(&existing) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+        Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => Some(
+            deltamod_tools_runtime::read_relative_regular_file(
+                destination,
+                Path::new("__deltaID.json"),
+                64 * 1024,
+            )
+            .map_err(|_| ImportError::Manifest("installed identity is unsafe"))?,
+        ),
+        Ok(_) => return Err(ImportError::Manifest("installed identity is unsafe")),
+    };
+    let identity = existing_bytes
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
         .filter(|value| {
             value

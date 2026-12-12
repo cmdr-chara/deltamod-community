@@ -856,6 +856,7 @@ dependencies = [
  "deltamod-game-download-runtime",
  "deltamod-network-runtime",
  "deltamod-tauri-os-adapters",
+ "deltamod-tools-runtime",
  "flate2",
  "lzma-rs",
  "serde_json",

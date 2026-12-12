@@ -878,6 +878,41 @@ fn replacing_a_mod_preserves_its_identity() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn replacing_a_mod_rejects_hardlinked_existing_identity() {
+    let packets = tempfile::tempdir().unwrap();
+    let first = zip_fixture(&valid_entries());
+    let first = import_archive(
+        first.path(),
+        packets.path(),
+        Limits::default(),
+        || false,
+        |_| DuplicateDecision::Cancel,
+    )
+    .unwrap();
+    let identity_path = first.destination.join("__deltaID.json");
+    let shared = packets.path().join("shared-identity.json");
+    fs::rename(&identity_path, &shared).unwrap();
+    fs::hard_link(&shared, &identity_path).unwrap();
+    let before = fs::read(first.destination.join("meta.toml")).unwrap();
+
+    let second = zip_fixture(&valid_entries());
+    let result = import_archive(
+        second.path(),
+        packets.path(),
+        Limits::default(),
+        || false,
+        |_| DuplicateDecision::Replace,
+    );
+
+    assert!(matches!(result, Err(ImportError::Manifest(_))));
+    assert_eq!(
+        fs::read(first.destination.join("meta.toml")).unwrap(),
+        before
+    );
+}
+
 #[test]
 fn cleanup_failure_after_replace_does_not_report_commit_failure() {
     let root = tempfile::tempdir().unwrap();
