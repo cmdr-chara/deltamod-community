@@ -279,8 +279,16 @@ fn modified_millis(metadata: &Metadata) -> io::Result<String> {
         .modified()?
         .duration_since(UNIX_EPOCH)
         .map_err(|_| invalid_data("A game file has an invalid modification time."))?;
-    let millis = duration.as_secs_f64() * 1000.0;
-    Ok(millis.to_string())
+    Ok(unix_millis_text(
+        duration.as_secs(),
+        duration.subsec_nanos(),
+    ))
+}
+
+#[cfg(not(windows))]
+fn unix_millis_text(seconds: u64, nanos: u32) -> String {
+    let millis = seconds as f64 * 1000.0 + f64::from(nanos) / 1_000_000.0;
+    millis.to_string()
 }
 
 fn metadata_changed(before: &Metadata, after: &Metadata) -> bool {
@@ -368,6 +376,15 @@ mod tests {
             "f0b21bf007b642ee3fcfaaa207ceeec9e5d57f74d6cc7d1d63c2d7d200994048"
         );
         assert!(hash_relative_file(directory.path(), Path::new("../outside")).is_err());
+    }
+
+    #[test]
+    fn unix_cache_timestamp_matches_node_precision() {
+        #[cfg(not(windows))]
+        {
+            assert_eq!(unix_millis_text(1_767_000_000, 2_992), "1767000000000.003");
+            assert_eq!(unix_millis_text(1_767_000_000, 100_000), "1767000000000.1");
+        }
     }
 
     #[test]
