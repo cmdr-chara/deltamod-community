@@ -159,7 +159,8 @@ impl ProfileRegistry {
             file.write_all(bytes).map_err(|_| ())?;
             file.sync_all().map_err(|_| ())?;
             drop(file);
-            fs::rename(&temp, destination).map_err(|_| ())
+            fs::hard_link(&temp, destination).map_err(|_| ())?;
+            fs::remove_file(&temp).map_err(|_| ())
         })();
         if result.is_err() {
             let _ = fs::remove_file(temp);
@@ -196,7 +197,7 @@ fn digest_id(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::ProfileRegistry;
+    use super::{digest_id, ProfileRegistry};
     use deltamod_lifecycle_runtime::{
         LockedProfileMod, ProfileDefinition, ProfileLockfile, ProfileModDefinition,
     };
@@ -267,6 +268,34 @@ mod tests {
             .collect::<Vec<_>>();
         assert!(names.iter().all(|name| !name.contains("profile-a")));
         assert_eq!(names.len(), 2);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn immutable_lockfile_publication_never_replaces_existing_entry() {
+        let root = std::env::temp_dir().join(format!(
+            "deltamod-profile-registry-existing-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let registry = ProfileRegistry::open(&root).unwrap();
+        let profile = lockfile("profile-existing");
+        let canonical = profile.to_canonical_json().unwrap();
+        let destination = root.join("lifecycle-profiles-v1").join(format!(
+            "{}-{:020}-{}.lock.json",
+            digest_id(&profile.profile_id),
+            1,
+            digest_id(&canonical)
+        ));
+        std::fs::write(&destination, b"preexisting").unwrap();
+
+        assert!(registry.save(&profile).is_err());
+        assert_eq!(
+            std::fs::read(&destination).unwrap(),
+            b"preexisting".to_vec()
+        );
+        assert!(registry.get("profile-existing").is_none());
         std::fs::remove_dir_all(root).unwrap();
     }
 
