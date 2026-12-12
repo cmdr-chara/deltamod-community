@@ -278,7 +278,6 @@ async function copyFileWithProgress(source, destination, context) {
     for (let attempt = 1; attempt <= attempts; attempt++) {
         checkCancelled(context.signal);
         await fs.promises.mkdir(path.dirname(destination), { recursive: true });
-        await fs.promises.rm(destination, { force: true });
         let input;
         let output;
         let created = false;

@@ -72,6 +72,75 @@ fn staged_files_are_private_while_copying() {
 }
 
 #[test]
+fn failed_open_preserves_existing_copy_target() {
+    let root = tempdir().unwrap();
+    let source = root.path().join("source");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("file"), b"content").unwrap();
+    let inventory = inspect_source_tree(&source).unwrap();
+    let entry = inventory
+        .entries
+        .iter()
+        .find(|entry| entry.kind == EntryKind::File)
+        .unwrap();
+    let target = root.path().join("occupied");
+    fs::write(&target, b"preexisting").unwrap();
+    let mut buffer = vec![0_u8; 1024];
+    let mut progress = |_: u64, _: &str| Ok(());
+    let cancelled = || false;
+
+    assert!(matches!(
+        copy_one_file(
+            &inventory,
+            entry,
+            &target,
+            0,
+            &mut progress,
+            &cancelled,
+            &mut buffer,
+        ),
+        Err(StagedCopyError::CopyFailed(_))
+    ));
+    assert_eq!(fs::read(&target).unwrap(), b"preexisting");
+}
+
+#[test]
+fn failed_copy_removes_output_created_by_the_attempt() {
+    let root = tempdir().unwrap();
+    let source = root.path().join("source");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("file"), b"content").unwrap();
+    let inventory = inspect_source_tree(&source).unwrap();
+    let entry = inventory
+        .entries
+        .iter()
+        .find(|entry| entry.kind == EntryKind::File)
+        .unwrap();
+    let target = root.path().join("partial");
+    let mut buffer = vec![0_u8; 1024];
+    let mut progress = |_: u64, _: &str| {
+        Err(StagedCopyError::CopyFailed(io::Error::other(
+            "injected progress failure",
+        )))
+    };
+    let cancelled = || false;
+
+    assert!(matches!(
+        copy_one_file(
+            &inventory,
+            entry,
+            &target,
+            0,
+            &mut progress,
+            &cancelled,
+            &mut buffer,
+        ),
+        Err(StagedCopyError::CopyFailed(_))
+    ));
+    assert!(!target.exists());
+}
+
+#[test]
 fn rejects_existing_destination_and_staging() {
     let root = tempdir().unwrap();
     let source = root.path().join("source");

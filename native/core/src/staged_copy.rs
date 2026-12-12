@@ -425,7 +425,6 @@ where
                         | Err(error @ StagedCopyError::SourceLinkBlocked) => return Err(error),
                         Err(error) => {
                             last_error = Some(error);
-                            let _ = fs::remove_file(&target);
                             if attempt + 1 < attempts {
                                 std::thread::sleep(std::time::Duration::from_millis(
                                     150 * u64::from(attempt + 1),
@@ -577,67 +576,74 @@ where
     let mut output = output_options
         .open(target)
         .map_err(StagedCopyError::CopyFailed)?;
-    let mut copied = 0_u64;
-    loop {
-        if cancelled() {
-            return Err(StagedCopyError::Cancelled);
+    let result = (|| {
+        let mut copied = 0_u64;
+        loop {
+            if cancelled() {
+                return Err(StagedCopyError::Cancelled);
+            }
+            let read = input.read(buffer).map_err(StagedCopyError::CopyFailed)?;
+            if read == 0 {
+                break;
+            }
+            output
+                .write_all(&buffer[..read])
+                .map_err(StagedCopyError::CopyFailed)?;
+            copied = copied
+                .checked_add(read as u64)
+                .ok_or(StagedCopyError::SourceOverflow)?;
+            if copied > expected.len {
+                return Err(StagedCopyError::SourceChanged);
+            }
+            let current = completed
+                .checked_add(copied)
+                .filter(|value| *value <= JS_MAX_SAFE_INTEGER)
+                .ok_or(StagedCopyError::SourceOverflow)?;
+            progress(current, relative)?;
         }
-        let read = input.read(buffer).map_err(StagedCopyError::CopyFailed)?;
-        if read == 0 {
-            break;
-        }
-        output
-            .write_all(&buffer[..read])
-            .map_err(StagedCopyError::CopyFailed)?;
-        copied = copied
-            .checked_add(read as u64)
-            .ok_or(StagedCopyError::SourceOverflow)?;
-        if copied > expected.len {
+        output.flush().map_err(StagedCopyError::CopyFailed)?;
+        if copied != expected.len {
             return Err(StagedCopyError::SourceChanged);
         }
-        let current = completed
-            .checked_add(copied)
-            .filter(|value| *value <= JS_MAX_SAFE_INTEGER)
-            .ok_or(StagedCopyError::SourceOverflow)?;
-        progress(current, relative)?;
+        let after = input.metadata().map_err(StagedCopyError::CopyFailed)?;
+        #[cfg(windows)]
+        let after_snapshot = {
+            let native = source_node
+                .refresh_metadata()
+                .map_err(map_windows_source_error)?;
+            source_node
+                .verify_path_identity()
+                .map_err(map_windows_source_error)?;
+            snapshot_with_native(
+                &after,
+                EntryKind::File,
+                native.identity,
+                native.link_count,
+                native.size,
+            )
+        };
+        #[cfg(not(windows))]
+        let after_snapshot = snapshot(&source_path, &after, EntryKind::File)?;
+        if after_snapshot != *expected {
+            return Err(StagedCopyError::SourceChanged);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // A game copy must retain executable runners/helpers. Never import
+            // setuid/setgid/sticky bits or grant group/world write access.
+            output
+                .set_permissions(fs::Permissions::from_mode(0o600 | (expected.mode & 0o111)))
+                .map_err(StagedCopyError::CopyFailed)?;
+        }
+        output.sync_all().map_err(StagedCopyError::CopyFailed)?;
+        Ok(())
+    })();
+    drop(output);
+    if result.is_err() {
+        let _ = fs::remove_file(target);
     }
-    output.flush().map_err(StagedCopyError::CopyFailed)?;
-    if copied != expected.len {
-        return Err(StagedCopyError::SourceChanged);
-    }
-    let after = input.metadata().map_err(StagedCopyError::CopyFailed)?;
-    #[cfg(windows)]
-    let after_snapshot = {
-        let native = source_node
-            .refresh_metadata()
-            .map_err(map_windows_source_error)?;
-        source_node
-            .verify_path_identity()
-            .map_err(map_windows_source_error)?;
-        snapshot_with_native(
-            &after,
-            EntryKind::File,
-            native.identity,
-            native.link_count,
-            native.size,
-        )
-    };
-    #[cfg(not(windows))]
-    let after_snapshot = snapshot(&source_path, &after, EntryKind::File)?;
-    if after_snapshot != *expected {
-        return Err(StagedCopyError::SourceChanged);
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        // A game copy must retain executable runners/helpers. Never import
-        // setuid/setgid/sticky bits or grant group/world write access.
-        output
-            .set_permissions(fs::Permissions::from_mode(0o600 | (expected.mode & 0o111)))
-            .map_err(StagedCopyError::CopyFailed)?;
-    }
-    output.sync_all().map_err(StagedCopyError::CopyFailed)?;
-    Ok(())
+    result
 }
 
 #[cfg(windows)]

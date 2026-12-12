@@ -70,6 +70,41 @@ it('fallback rejects retry and capacity arguments outside the native contract', 
     expect(fs.readdirSync(root)).toEqual(['source']);
 });
 
+
+it('fallback fails closed on a colliding staged file it did not create', async () => {
+    const root = temporaryRoot();
+    const source = path.join(root, 'source');
+    const destination = path.join(root, 'destination');
+    const operationId = 'collision-test';
+    fs.mkdirSync(source);
+    fs.writeFileSync(path.join(source, 'data.win'), 'data');
+    const stagedTarget = path.join(root, '.destination.importing-collision-test', 'data.win');
+    const originalOpen = fs.promises.open;
+    let triggered = false;
+    fs.promises.open = async (file, ...args) => {
+        if (!triggered && path.resolve(String(file)) === stagedTarget && args[0] === 'wx') {
+            triggered = true;
+            fs.writeFileSync(stagedTarget, 'preexisting');
+        }
+        return originalOpen.call(fs.promises, file, ...args);
+    };
+
+    try {
+        await expect(copyDirectoryAtomic({
+            source,
+            destination,
+            operationId,
+            retries: 1,
+            sidecarPath: undefined
+        })).rejects.toMatchObject({ code: 'COPY_FAILED' });
+    } finally {
+        fs.promises.open = originalOpen;
+    }
+    expect(triggered).toBe(true);
+    expect(fs.existsSync(stagedTarget)).toBe(false);
+    expect(fs.existsSync(destination)).toBe(false);
+});
+
 it('does not leave destination or staging data when cancelled', async () => {
     const root = temporaryRoot();
     const source = path.join(root, 'source');
