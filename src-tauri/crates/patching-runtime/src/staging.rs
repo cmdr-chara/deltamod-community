@@ -751,7 +751,9 @@ pub(super) fn target_requires_reference(original: &Path, mapped: &Path) -> bool 
     !original
         .file_name()
         .zip(mapped.file_name())
-        .is_some_and(|(from, to)| from.eq_ignore_ascii_case(to))
+        .is_some_and(|(from, to)| {
+            from.to_string_lossy().to_lowercase() == to.to_string_lossy().to_lowercase()
+        })
 }
 
 /// Groups merge patches by target, keeping selection order (low to high priority).

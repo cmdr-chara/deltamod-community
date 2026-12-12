@@ -46,6 +46,18 @@ fn fixture(target: &str, patch_type: &str) -> (tempfile::TempDir, Runtime) {
 }
 
 #[test]
+fn reference_rename_detection_matches_node_unicode_lowercase() {
+    assert!(!target_requires_reference(
+        Path::new("chapter1_windows/Ä.WIN"),
+        Path::new("chapter1_mac/ä.win")
+    ));
+    assert!(target_requires_reference(
+        Path::new("chapter1_windows/data.win"),
+        Path::new("chapter1_mac/game.ios")
+    ));
+}
+
+#[test]
 fn internal_stage_does_not_mutate_game_and_is_deterministic() {
     let (_root, runtime) = fixture("data.win", "override");
     let first = runtime
