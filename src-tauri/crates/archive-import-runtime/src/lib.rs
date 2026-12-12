@@ -514,10 +514,11 @@ pub fn import_game_archive<C: Fn() -> bool>(
     } else {
         let detached = Builder::new().prefix(".game-commit-").tempdir_in(&parent)?;
         fs::remove_dir(detached.path())?;
-        fs::rename(&content_root, detached.path())?;
+        rename_extracted_tree(&parent, &content_root, detached.path())?;
         detached.keep()
     };
-    fs::rename(&commit_source, destination)?;
+    let canonical_destination = canonical_destination(&parent, destination)?;
+    rename_extracted_tree(&parent, &commit_source, &canonical_destination)?;
     Ok(GameImportResult {
         root: destination.to_path_buf(),
         format,
@@ -595,10 +596,11 @@ where
             .prefix(".archive-commit-")
             .tempdir_in(&parent)?;
         fs::remove_dir(detached.path())?;
-        fs::rename(&content_root, detached.path())?;
+        rename_extracted_tree(&parent, &content_root, detached.path())?;
         detached.keep()
     };
-    fs::rename(&commit_source, destination)?;
+    let canonical_destination = canonical_destination(&parent, destination)?;
+    rename_extracted_tree(&parent, &commit_source, &canonical_destination)?;
     Ok(GameImportResult {
         root: destination.to_path_buf(),
         format,
@@ -741,7 +743,7 @@ where
             .prefix(".mod-commit-")
             .tempdir_in(&packet_root)?;
         fs::remove_dir(detached.path())?;
-        fs::rename(&content_root, detached.path())?;
+        rename_extracted_tree(&packet_root, &content_root, detached.path())?;
         detached.keep()
     };
     let replaced_existing = destination.exists();
@@ -754,6 +756,28 @@ where
         expanded_bytes: inventory.expanded,
         replaced_existing,
     })
+}
+
+fn rename_extracted_tree(
+    root: &Path,
+    source: &Path,
+    destination: &Path,
+) -> Result<(), ImportError> {
+    let source_relative = source
+        .strip_prefix(root)
+        .map_err(|_| ImportError::Destination("archive commit source escaped its private root"))?;
+    let destination_relative = destination
+        .strip_prefix(root)
+        .map_err(|_| ImportError::Destination("archive destination escaped its private root"))?;
+    deltamod_tools_runtime::rename_owned_tree(root, source_relative, destination_relative)
+        .map_err(|error| ImportError::Io(io::Error::other(error)))
+}
+
+fn canonical_destination(parent: &Path, destination: &Path) -> Result<PathBuf, ImportError> {
+    let name = destination.file_name().ok_or(ImportError::Destination(
+        "archive destination name is invalid",
+    ))?;
+    Ok(parent.join(name))
 }
 
 fn write_identity(root: &Path, destination: &Path) -> Result<(), ImportError> {

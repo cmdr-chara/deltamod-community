@@ -948,6 +948,20 @@ fn replacing_a_mod_rejects_hardlinked_existing_identity() {
 }
 
 #[test]
+fn extracted_tree_rename_never_overwrites_a_collision() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("staged");
+    let destination = root.path().join("destination");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("value"), b"replacement").unwrap();
+    fs::write(&destination, b"preserved").unwrap();
+
+    assert!(rename_extracted_tree(root.path(), &source, &destination).is_err());
+    assert_eq!(fs::read(&destination).unwrap(), b"preserved");
+    assert_eq!(fs::read(source.join("value")).unwrap(), b"replacement");
+}
+
+#[test]
 fn nonreplacement_commit_never_overwrites_a_collision() {
     let root = tempfile::tempdir().unwrap();
     let destination = root.path().join("installed");
