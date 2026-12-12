@@ -762,13 +762,18 @@ impl Runtime {
         Ok(path)
     }
     fn finish_journal(&self, path: &Path) -> Result<(), RuntimeError> {
-        fs::remove_file(path).or_else(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                Ok(())
-            } else {
-                Err(e)
-            }
+        let relative = path.strip_prefix(&self.root).map_err(|_| {
+            RuntimeError::SecurePath(deltamod_tools_runtime::SecurePathError::Unsafe)
         })?;
+        match deltamod_tools_runtime::remove_owned_file(&self.root, relative) {
+            Ok(()) => Ok(()),
+            Err(deltamod_tools_runtime::SecurePathError::Io(error))
+                if error.kind() == std::io::ErrorKind::NotFound =>
+            {
+                Ok(())
+            }
+            Err(error) => Err(RuntimeError::SecurePath(error)),
+        }?;
         Ok(())
     }
     fn commit_state(
