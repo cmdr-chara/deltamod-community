@@ -101,6 +101,29 @@ fn remove_generated_commit_dir(path: &Path) -> Result<(), ImportError> {
     fs::remove_dir_all(path).map_err(ImportError::Io)
 }
 
+fn rename_commit_tree(source: &Path, destination: &Path) -> Result<(), ImportError> {
+    let parent = destination
+        .parent()
+        .ok_or(ImportError::Destination("destination has no parent"))?;
+    if source.parent() != Some(parent) {
+        return Err(ImportError::Destination(
+            "mod replacement source escaped the commit root",
+        ));
+    }
+    let source_name = source.file_name().ok_or(ImportError::Destination(
+        "mod replacement source name is invalid",
+    ))?;
+    let destination_name = destination.file_name().ok_or(ImportError::Destination(
+        "mod replacement destination name is invalid",
+    ))?;
+    deltamod_tools_runtime::rename_owned_tree(
+        parent,
+        Path::new(source_name),
+        Path::new(destination_name),
+    )
+    .map_err(|error| ImportError::Io(io::Error::other(error)))
+}
+
 fn recover_commit_journal(root: &Path, journal_path: &Path) -> Result<bool, ImportError> {
     let Some((destination_name, backup_name, source_name)) =
         read_commit_journal(journal_path, root)?
@@ -112,6 +135,7 @@ fn recover_commit_journal(root: &Path, journal_path: &Path) -> Result<bool, Impo
     let source = root.join(&source_name);
     let destination_state = lstat_or_none(&destination)?;
     let backup_state = lstat_or_none(&backup)?;
+    let source_state = lstat_or_none(&source)?;
 
     match (destination_state, backup_state) {
         (Some(_), None) => {
@@ -126,14 +150,22 @@ fn recover_commit_journal(root: &Path, journal_path: &Path) -> Result<bool, Impo
             if !metadata.is_dir() || metadata.file_type().is_symlink() {
                 return Err(ImportError::Destination("mod replacement backup is unsafe"));
             }
-            fs::rename(&backup, &destination)?;
+            rename_commit_tree(&backup, &destination)?;
             remove_generated_commit_dir(&source)?;
         }
         (Some(_), Some(metadata)) => {
-            // Publication completed before the crash. Retain the replacement
-            // and remove the previous installation kept only for rollback.
+            // A missing source means publication renamed it into place before
+            // the crash. If the source still exists, publication could not have
+            // completed and the visible destination may be a foreign collision;
+            // leave every tree and the journal untouched instead of discarding
+            // the rollback copy.
             if !metadata.is_dir() || metadata.file_type().is_symlink() {
                 return Err(ImportError::Destination("mod replacement backup is unsafe"));
+            }
+            if source_state.is_some() {
+                return Err(ImportError::Destination(
+                    "mod replacement destination conflicts with recovery",
+                ));
             }
             remove_generated_commit_dir(&backup)?;
             remove_generated_commit_dir(&source)?;
@@ -240,7 +272,7 @@ where
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     if !replacing {
-        return fs::rename(source, destination).map_err(ImportError::Io);
+        return rename_commit_tree(&source, destination);
     }
     let parent = destination
         .parent()
@@ -249,16 +281,16 @@ where
     fs::remove_dir(backup.path())?;
     let backup_path = backup.keep();
     let journal = write_commit_journal(parent, &source, destination, &backup_path)?;
-    if let Err(error) = fs::rename(destination, &backup_path) {
+    if let Err(error) = rename_commit_tree(destination, &backup_path) {
         let _ = fs::remove_file(&journal);
-        return Err(ImportError::Io(error));
+        return Err(error);
     }
-    if let Err(error) = fs::rename(&source, destination) {
-        if fs::rename(&backup_path, destination).is_ok() {
+    if let Err(error) = rename_commit_tree(&source, destination) {
+        if rename_commit_tree(&backup_path, destination).is_ok() {
             let _ = fs::remove_dir_all(source);
             let _ = fs::remove_file(&journal);
         }
-        return Err(ImportError::Io(error));
+        return Err(error);
     }
 
     // Publication already succeeded. Backup cleanup is best-effort so a

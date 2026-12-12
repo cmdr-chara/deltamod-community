@@ -948,6 +948,21 @@ fn replacing_a_mod_rejects_hardlinked_existing_identity() {
 }
 
 #[test]
+fn nonreplacement_commit_never_overwrites_a_collision() {
+    let root = tempfile::tempdir().unwrap();
+    let destination = root.path().join("installed");
+    let source = root.path().join(".mod-commit-fresh");
+    fs::create_dir(&destination).unwrap();
+    fs::create_dir(&source).unwrap();
+    fs::write(destination.join("value"), b"preserved").unwrap();
+    fs::write(source.join("value"), b"replacement").unwrap();
+
+    assert!(commit_with_cleanup(source, &destination, false, |_| Ok(())).is_err());
+    assert_eq!(fs::read(destination.join("value")).unwrap(), b"preserved");
+    assert!(root.path().join(".mod-commit-fresh/value").exists());
+}
+
+#[test]
 fn cleanup_failure_after_replace_does_not_report_commit_failure() {
     let root = tempfile::tempdir().unwrap();
     let destination = root.path().join("installed");
@@ -1046,6 +1061,32 @@ fn recovery_retains_replacement_when_publication_completed() {
     assert_eq!(fs::read(destination.join("value")).unwrap(), b"new");
     assert!(!backup.exists());
     assert!(!journal.exists());
+}
+
+#[test]
+fn recovery_preserves_backup_when_destination_conflicts_with_unpublished_source() {
+    let root = tempfile::tempdir().unwrap();
+    let destination = root.path().join("example.safe");
+    let backup = root.path().join(".mod-backup-test");
+    let source = root.path().join(".mod-commit-test");
+    fs::create_dir(&destination).unwrap();
+    fs::create_dir(&backup).unwrap();
+    fs::create_dir(&source).unwrap();
+    fs::write(destination.join("value"), b"foreign").unwrap();
+    fs::write(backup.join("value"), b"old").unwrap();
+    fs::write(source.join("value"), b"new").unwrap();
+    let journal = commit_journal_fixture(
+        root.path(),
+        "example.safe",
+        ".mod-backup-test",
+        ".mod-commit-test",
+    );
+
+    assert_eq!(recover_interrupted_mod_commits(root.path()).unwrap(), 0);
+    assert_eq!(fs::read(destination.join("value")).unwrap(), b"foreign");
+    assert_eq!(fs::read(backup.join("value")).unwrap(), b"old");
+    assert_eq!(fs::read(source.join("value")).unwrap(), b"new");
+    assert!(journal.exists());
 }
 
 #[test]
