@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: EUPL-1.2
 use super::tests::tempdir;
 use super::*;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[test]
 fn legacy_marker_inside_json_strings_is_not_a_suffix() {

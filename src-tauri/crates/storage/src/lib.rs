@@ -14,7 +14,6 @@ use std::{
     fs::{self, File, OpenOptions},
     io::Write,
     path::{Component, Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
 };
 use thiserror::Error;
 
@@ -131,15 +130,7 @@ pub fn atomic_write_with<I: FaultIo>(
     if backup && source_size.is_some() {
         ordinary_size(&backup_path)?;
     }
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let temp = parent.join(format!(
-        ".{}.tmp-{}-{nonce}",
-        name.to_string_lossy(),
-        std::process::id()
-    ));
+    let temp = temporary_store_path(path);
     stage_file(
         io,
         &temp,
@@ -149,11 +140,7 @@ pub fn atomic_write_with<I: FaultIo>(
         },
         || {
             if let Some(size) = source_size.filter(|_| backup) {
-                let backup_temp = parent.join(format!(
-                    ".{}.backup-tmp-{}-{nonce}",
-                    name.to_string_lossy(),
-                    std::process::id()
-                ));
+                let backup_temp = temporary_store_path(&backup_path);
                 // Never copy into the live backup path: it may alias the original
                 // file or another user's data. Publish an independently owned inode.
                 stage_file(
@@ -190,6 +177,16 @@ pub fn atomic_write_with<I: FaultIo>(
             io.sync_parent(parent)
         },
     )
+}
+
+fn temporary_store_path(path: &Path) -> PathBuf {
+    let mut value = path.as_os_str().to_owned();
+    value.push(format!(
+        ".{}.{}.tmp",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    PathBuf::from(value)
 }
 
 fn absolute_storage_path(path: &Path) -> Result<PathBuf, StorageError> {
@@ -501,6 +498,22 @@ mod tests {
             fs::metadata(backup).unwrap().permissions().mode() & 0o7777,
             0o750
         );
+    }
+
+    #[test]
+    fn temporary_names_use_the_node_shape_and_random_suffix() {
+        let d = tempdir();
+        let path = d.0.join("state.json");
+        let first = temporary_store_path(&path);
+        let second = temporary_store_path(&path);
+        assert_ne!(first, second);
+        let file_name = first.file_name().unwrap().to_string_lossy();
+        let random = file_name
+            .strip_prefix(&format!("state.json.{}.", std::process::id()))
+            .and_then(|value| value.strip_suffix(".tmp"))
+            .unwrap();
+        assert_eq!(random.len(), 32);
+        assert!(random.bytes().all(|byte| byte.is_ascii_hexdigit()));
     }
 
     #[test]
