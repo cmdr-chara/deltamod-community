@@ -35,6 +35,7 @@ const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 const WORKSPACE_MARKER: &str = ".deltamod-workspace.json";
 
 mod publication;
+mod scan;
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -178,7 +179,8 @@ impl OsLifecycleWorkspace {
         }
         let workspace_object_identity =
             inspect_path(&workspace_root, StoreObjectKind::Directory).map_err(map_identity)?;
-        let (active, recovery_backups) = scan_workspaces(&workspace_root, &transaction_identity)?;
+        let (active, recovery_backups) =
+            scan::scan_workspaces(&workspace_root, &transaction_identity)?;
         Ok(Self {
             transaction_root,
             workspace_root,
@@ -200,7 +202,7 @@ impl OsLifecycleWorkspace {
     /// macOS device numbers are boot-local, so compatibility additionally binds
     /// the canonical path and inode; stable volume identities still match exactly.
     pub fn matches_persisted_transaction_root(&self, expected: &RootIdentity) -> bool {
-        same_persisted_root(expected, &self.transaction_identity)
+        scan::same_persisted_root(expected, &self.transaction_identity)
     }
 
     /// Retain the validated journal identities while the directory pins continue
@@ -212,11 +214,11 @@ impl OsLifecycleWorkspace {
         journals: &[LifecycleJournal],
     ) -> Result<(), FilesystemBoundaryError> {
         let current = self.transaction_root_identity()?;
-        if !same_persisted_root(transaction_root, &current) {
+        if !scan::same_persisted_root(transaction_root, &current) {
             return Err(FilesystemBoundaryError::RootIdentityChanged);
         }
         for journal in journals {
-            if !same_persisted_root(&journal.transaction_root, &current)
+            if !scan::same_persisted_root(&journal.transaction_root, &current)
                 || &journal.transaction_root != transaction_root
                 || journals
                     .first()
@@ -225,8 +227,8 @@ impl OsLifecycleWorkspace {
                 return Err(FilesystemBoundaryError::RootIdentityChanged);
             }
             if let Some(workspace) = self.active.get_mut(&journal.operation_id) {
-                if !same_persisted_root(&journal.staging_root, &workspace.roots.staging)
-                    || !same_persisted_root(&journal.backup_root, &workspace.roots.backup)
+                if !scan::same_persisted_root(&journal.staging_root, &workspace.roots.staging)
+                    || !scan::same_persisted_root(&journal.backup_root, &workspace.roots.backup)
                 {
                     return Err(FilesystemBoundaryError::RootIdentityChanged);
                 }
@@ -241,7 +243,7 @@ impl OsLifecycleWorkspace {
                 .get_mut(&journal.recovery_generation_id)
             {
                 if backup.operation_id != journal.operation_id
-                    || !same_persisted_root(&journal.backup_root, &backup.identity)
+                    || !scan::same_persisted_root(&journal.backup_root, &backup.identity)
                 {
                     return Err(FilesystemBoundaryError::RootIdentityChanged);
                 }
@@ -322,9 +324,9 @@ impl OsLifecycleWorkspace {
         {
             return Err(FilesystemBoundaryError::ObservationChanged);
         }
-        verify_workspace_marker(&backup.operation_root, operation_id, generation_id)?;
+        scan::verify_workspace_marker(&backup.operation_root, operation_id, generation_id)?;
         self.verify_root_pin(&backup.path, &backup.identity)?;
-        let size_bytes = measure_generated_tree(&backup.path)?;
+        let size_bytes = scan::measure_generated_tree(&backup.path)?;
         if inspect_path(&backup.operation_root, StoreObjectKind::Directory).map_err(map_identity)?
             != backup.operation_identity
         {
@@ -356,7 +358,7 @@ impl OsLifecycleWorkspace {
         self.verify_root_pin(&self.workspace_root, &self.workspace_identity)?;
         let source = self.workspace_root.join(storage.workspace_name());
         let quarantine = self.workspace_root.join(tombstone.quarantine_name());
-        match inspect_optional_directory(&quarantine)? {
+        match scan::inspect_optional_directory(&quarantine)? {
             Some(identity) if &identity == storage.workspace_object_identity() => {
                 self.recovery_backups.remove(tombstone.generation_id());
                 return Ok(());
@@ -364,11 +366,15 @@ impl OsLifecycleWorkspace {
             Some(_) => return Err(FilesystemBoundaryError::ObservationChanged),
             None => {}
         }
-        match inspect_optional_directory(&source)? {
+        match scan::inspect_optional_directory(&source)? {
             Some(identity) if &identity == storage.workspace_object_identity() => {}
             _ => return Err(FilesystemBoundaryError::ObservationChanged),
         }
-        verify_workspace_marker(&source, tombstone.operation_id(), tombstone.generation_id())?;
+        scan::verify_workspace_marker(
+            &source,
+            tombstone.operation_id(),
+            tombstone.generation_id(),
+        )?;
 
         #[cfg(windows)]
         {
@@ -397,7 +403,7 @@ impl OsLifecycleWorkspace {
                 .sync_all()
                 .map_err(|_| FilesystemBoundaryError::Io)?;
         }
-        if inspect_optional_directory(&quarantine)?.as_ref()
+        if scan::inspect_optional_directory(&quarantine)?.as_ref()
             != Some(storage.workspace_object_identity())
         {
             return Err(FilesystemBoundaryError::ObservationChanged);
@@ -419,25 +425,25 @@ impl OsLifecycleWorkspace {
             return Err(FilesystemBoundaryError::RootIdentityChanged);
         }
         let quarantine = self.workspace_root.join(tombstone.quarantine_name());
-        match inspect_optional_directory(&quarantine)? {
+        match scan::inspect_optional_directory(&quarantine)? {
             Some(identity) if &identity == storage.workspace_object_identity() => {}
             None if tombstone.phase() == RecoveryDeletionPhase::Purged => {
                 return Ok(RecoveryPurgeReceipt::new(tombstone));
             }
             _ => return Err(FilesystemBoundaryError::ObservationChanged),
         }
-        verify_workspace_marker(
+        scan::verify_workspace_marker(
             &quarantine,
             tombstone.operation_id(),
             tombstone.generation_id(),
         )?;
-        purge_workspace_to_marker(&quarantine)?;
-        if inspect_optional_directory(&quarantine)?.as_ref()
+        scan::purge_workspace_to_marker(&quarantine)?;
+        if scan::inspect_optional_directory(&quarantine)?.as_ref()
             != Some(storage.workspace_object_identity())
         {
             return Err(FilesystemBoundaryError::ObservationChanged);
         }
-        verify_workspace_marker(
+        scan::verify_workspace_marker(
             &quarantine,
             tombstone.operation_id(),
             tombstone.generation_id(),
@@ -462,18 +468,18 @@ impl OsLifecycleWorkspace {
             return Err(FilesystemBoundaryError::RootIdentityChanged);
         }
         let quarantine = self.workspace_root.join(tombstone.quarantine_name());
-        match inspect_optional_directory(&quarantine)? {
+        match scan::inspect_optional_directory(&quarantine)? {
             None => return Ok(RecoveryRemovalReceipt::new(tombstone)),
             Some(identity) if &identity == storage.workspace_object_identity() => {}
             Some(_) => return Err(FilesystemBoundaryError::ObservationChanged),
         }
-        ensure_marker_shell(
+        scan::ensure_marker_shell(
             &quarantine,
             tombstone.operation_id(),
             tombstone.generation_id(),
         )?;
         remove_generated_tree(&quarantine)?;
-        if inspect_optional_directory(&quarantine)?.is_some() {
+        if scan::inspect_optional_directory(&quarantine)?.is_some() {
             return Err(FilesystemBoundaryError::ObservationChanged);
         }
         Ok(RecoveryRemovalReceipt::new(tombstone))
@@ -757,7 +763,7 @@ impl LifecycleWorkspace for OsLifecycleWorkspace {
         let staging_pin = UnixDirectoryPin::open(&staging)?;
         #[cfg(unix)]
         let backup_pin = UnixDirectoryPin::open(&backup)?;
-        write_workspace_marker(
+        scan::write_workspace_marker(
             &operation_root,
             &WorkspaceMarker {
                 schema_version: 1,
@@ -1056,262 +1062,6 @@ fn canonical_directory(path: &Path) -> Result<PathBuf, FilesystemBoundaryError> 
     let canonical = fs::canonicalize(path).map_err(|_| FilesystemBoundaryError::Io)?;
     inspect_path(&canonical, StoreObjectKind::Directory).map_err(map_identity)?;
     Ok(canonical)
-}
-
-fn scan_workspaces(
-    workspace_root: &Path,
-    transaction_identity: &RootIdentity,
-) -> Result<ScannedWorkspaces, FilesystemBoundaryError> {
-    let mut active = HashMap::new();
-    let mut recovery = HashMap::new();
-    for entry in fs::read_dir(workspace_root).map_err(|_| FilesystemBoundaryError::Io)? {
-        let path = entry.map_err(|_| FilesystemBoundaryError::Io)?.path();
-        let metadata = fs::symlink_metadata(&path).map_err(|_| FilesystemBoundaryError::Io)?;
-        if !metadata.is_dir() || metadata.file_type().is_symlink() || is_reparse(&metadata) {
-            return Err(FilesystemBoundaryError::UnsafeAlias);
-        }
-        let workspace_name = path
-            .file_name()
-            .and_then(OsStr::to_str)
-            .ok_or(FilesystemBoundaryError::UnsafeAlias)?
-            .to_owned();
-        if workspace_name.starts_with(RECOVERY_QUARANTINE_PREFIX) {
-            inspect_path(&path, StoreObjectKind::Directory).map_err(map_identity)?;
-            continue;
-        }
-        let marker_path = path.join(WORKSPACE_MARKER);
-        let marker_metadata = fs::symlink_metadata(&marker_path)
-            .map_err(|_| FilesystemBoundaryError::VerificationFailed)?;
-        if !marker_metadata.is_file()
-            || marker_metadata.file_type().is_symlink()
-            || is_reparse(&marker_metadata)
-            || marker_metadata.len() > 16 * 1024
-        {
-            return Err(FilesystemBoundaryError::UnsafeAlias);
-        }
-        let marker_bytes =
-            read_relative_regular_file(&path, Path::new(WORKSPACE_MARKER), 16 * 1024)
-                .map_err(map_secure)?;
-        let marker: WorkspaceMarker = serde_json::from_slice(&marker_bytes)
-            .map_err(|_| FilesystemBoundaryError::VerificationFailed)?;
-        if marker.schema_version != 1
-            || !valid_workspace_id(&marker.operation_id, 128)
-            || !valid_workspace_id(&marker.recovery_generation_id, 128)
-            || active.contains_key(&marker.operation_id)
-            || recovery.contains_key(&marker.recovery_generation_id)
-        {
-            return Err(FilesystemBoundaryError::VerificationFailed);
-        }
-        let staging = path.join("staging-root");
-        let backup = path.join("backup-root");
-        let operation_identity =
-            inspect_path(&path, StoreObjectKind::Directory).map_err(map_identity)?;
-        #[cfg(unix)]
-        let operation_pin = UnixDirectoryPin::open(&path)?;
-        #[cfg(unix)]
-        let backup_pin = UnixDirectoryPin::open(&backup)?;
-        #[cfg(unix)]
-        let backup_identity = backup_pin.root_identity(&backup);
-        #[cfg(windows)]
-        let backup_identity = root_identity(&backup)?;
-        recovery.insert(
-            marker.recovery_generation_id,
-            RecoveryBackup {
-                operation_id: marker.operation_id.clone(),
-                operation_root: path.clone(),
-                operation_identity,
-                workspace_name,
-                path: backup.clone(),
-                identity: backup_identity.clone(),
-                #[cfg(unix)]
-                pin: backup_pin,
-            },
-        );
-        if staging.is_dir() {
-            #[cfg(unix)]
-            let staging_pin = UnixDirectoryPin::open(&staging)?;
-            #[cfg(unix)]
-            let staging_identity = staging_pin.root_identity(&staging);
-            #[cfg(windows)]
-            let staging_identity = root_identity(&staging)?;
-            let roots = WorkspaceRoots {
-                transaction: transaction_identity.clone(),
-                staging: staging_identity,
-                backup: backup_identity,
-            };
-            active.insert(
-                marker.operation_id,
-                ActiveWorkspace {
-                    operation_root: path,
-                    staging,
-                    backup,
-                    roots,
-                    #[cfg(unix)]
-                    operation_pin,
-                    #[cfg(unix)]
-                    staging_pin,
-                },
-            );
-        }
-    }
-    Ok((active, recovery))
-}
-
-fn write_workspace_marker(
-    operation_root: &Path,
-    marker: &WorkspaceMarker,
-) -> Result<(), FilesystemBoundaryError> {
-    use std::io::Write as _;
-    let path = operation_root.join(WORKSPACE_MARKER);
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .map_err(|_| FilesystemBoundaryError::Io)?;
-    let bytes =
-        serde_json::to_vec(marker).map_err(|_| FilesystemBoundaryError::VerificationFailed)?;
-    file.write_all(&bytes)
-        .map_err(|_| FilesystemBoundaryError::Io)?;
-    file.flush().map_err(|_| FilesystemBoundaryError::Io)?;
-    file.sync_all().map_err(|_| FilesystemBoundaryError::Io)
-}
-
-fn read_workspace_marker(path: &Path) -> Result<WorkspaceMarker, FilesystemBoundaryError> {
-    let metadata = fs::symlink_metadata(path).map_err(|_| FilesystemBoundaryError::Io)?;
-    if !metadata.is_file()
-        || metadata.file_type().is_symlink()
-        || is_reparse(&metadata)
-        || metadata.len() > 16 * 1024
-    {
-        return Err(FilesystemBoundaryError::UnsafeAlias);
-    }
-    let parent = path.parent().ok_or(FilesystemBoundaryError::Io)?;
-    let name = path.file_name().ok_or(FilesystemBoundaryError::Io)?;
-    let bytes =
-        read_relative_regular_file(parent, Path::new(name), 16 * 1024).map_err(map_secure)?;
-    serde_json::from_slice(&bytes).map_err(|_| FilesystemBoundaryError::VerificationFailed)
-}
-
-fn verify_workspace_marker(
-    operation_root: &Path,
-    operation_id: &str,
-    generation_id: &str,
-) -> Result<(), FilesystemBoundaryError> {
-    let marker = read_workspace_marker(&operation_root.join(WORKSPACE_MARKER))?;
-    if marker.schema_version == 1
-        && marker.operation_id == operation_id
-        && marker.recovery_generation_id == generation_id
-    {
-        Ok(())
-    } else {
-        Err(FilesystemBoundaryError::VerificationFailed)
-    }
-}
-
-fn inspect_optional_directory(
-    path: &Path,
-) -> Result<Option<crate::store_identity::StableObjectIdentity>, FilesystemBoundaryError> {
-    match fs::symlink_metadata(path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(_) => Err(FilesystemBoundaryError::Io),
-        Ok(metadata)
-            if !metadata.is_dir() || metadata.file_type().is_symlink() || is_reparse(&metadata) =>
-        {
-            Err(FilesystemBoundaryError::UnsafeAlias)
-        }
-        Ok(_) => inspect_path(path, StoreObjectKind::Directory)
-            .map(Some)
-            .map_err(map_identity),
-    }
-}
-
-fn measure_generated_tree(root: &Path) -> Result<u64, FilesystemBoundaryError> {
-    let expected_root = inspect_path(root, StoreObjectKind::Directory).map_err(map_identity)?;
-    let size = measure_generated_tree_inner(root)?;
-    if inspect_path(root, StoreObjectKind::Directory).map_err(map_identity)? != expected_root {
-        return Err(FilesystemBoundaryError::ObservationChanged);
-    }
-    Ok(size)
-}
-
-fn measure_generated_tree_inner(root: &Path) -> Result<u64, FilesystemBoundaryError> {
-    let mut total = 0_u64;
-    for entry in fs::read_dir(root).map_err(|_| FilesystemBoundaryError::Io)? {
-        let path = entry.map_err(|_| FilesystemBoundaryError::Io)?.path();
-        let metadata = fs::symlink_metadata(&path).map_err(|_| FilesystemBoundaryError::Io)?;
-        if metadata.file_type().is_symlink() || is_reparse(&metadata) {
-            return Err(FilesystemBoundaryError::UnsafeAlias);
-        }
-        let size = if metadata.is_dir() {
-            inspect_path(&path, StoreObjectKind::Directory).map_err(map_identity)?;
-            measure_generated_tree_inner(&path)?
-        } else if metadata.is_file() {
-            inspect_path(&path, StoreObjectKind::RegularFile).map_err(map_identity)?;
-            metadata.len()
-        } else {
-            return Err(FilesystemBoundaryError::UnsafeAlias);
-        };
-        total = total
-            .checked_add(size)
-            .ok_or(FilesystemBoundaryError::VerificationFailed)?;
-    }
-    Ok(total)
-}
-
-fn purge_workspace_to_marker(root: &Path) -> Result<(), FilesystemBoundaryError> {
-    for entry in fs::read_dir(root).map_err(|_| FilesystemBoundaryError::Io)? {
-        let path = entry.map_err(|_| FilesystemBoundaryError::Io)?.path();
-        if path.file_name() == Some(OsStr::new(WORKSPACE_MARKER)) {
-            continue;
-        }
-        let metadata = fs::symlink_metadata(&path).map_err(|_| FilesystemBoundaryError::Io)?;
-        if metadata.file_type().is_symlink() || is_reparse(&metadata) {
-            return Err(FilesystemBoundaryError::UnsafeAlias);
-        }
-        if metadata.is_dir() {
-            remove_generated_tree(&path)?;
-        } else if metadata.is_file() {
-            inspect_path(&path, StoreObjectKind::RegularFile).map_err(map_identity)?;
-            fs::remove_file(&path).map_err(|_| FilesystemBoundaryError::Io)?;
-        } else {
-            return Err(FilesystemBoundaryError::UnsafeAlias);
-        }
-    }
-    sync_directory(root)
-}
-
-fn ensure_marker_shell(
-    root: &Path,
-    operation_id: &str,
-    generation_id: &str,
-) -> Result<(), FilesystemBoundaryError> {
-    verify_workspace_marker(root, operation_id, generation_id)?;
-    let mut entries = fs::read_dir(root).map_err(|_| FilesystemBoundaryError::Io)?;
-    let first = entries
-        .next()
-        .transpose()
-        .map_err(|_| FilesystemBoundaryError::Io)?
-        .ok_or(FilesystemBoundaryError::VerificationFailed)?;
-    if first.file_name() != OsStr::new(WORKSPACE_MARKER)
-        || entries
-            .next()
-            .transpose()
-            .map_err(|_| FilesystemBoundaryError::Io)?
-            .is_some()
-    {
-        return Err(FilesystemBoundaryError::VerificationFailed);
-    }
-    Ok(())
-}
-
-fn same_persisted_root(expected: &RootIdentity, current: &RootIdentity) -> bool {
-    expected == current
-        || (expected
-            .volume_id
-            .parse::<u128>()
-            .is_ok_and(is_legacy_mac_volume_id)
-            && expected.canonical_path_sha256 == current.canonical_path_sha256
-            && expected.file_id == current.file_id)
 }
 
 fn root_identity(path: &Path) -> Result<RootIdentity, FilesystemBoundaryError> {
@@ -1726,7 +1476,7 @@ mod persisted_root_tests {
         let operation = root.path().join("operation");
         fs::create_dir(&operation).unwrap();
         let marker_path = operation.join(WORKSPACE_MARKER);
-        write_workspace_marker(
+        scan::write_workspace_marker(
             &operation,
             &WorkspaceMarker {
                 schema_version: 1,
@@ -1735,13 +1485,13 @@ mod persisted_root_tests {
             },
         )
         .unwrap();
-        assert!(read_workspace_marker(&marker_path).is_ok());
+        assert!(scan::read_workspace_marker(&marker_path).is_ok());
 
         let shared = root.path().join("shared-marker.json");
         fs::rename(&marker_path, &shared).unwrap();
         fs::hard_link(&shared, &marker_path).unwrap();
         assert!(matches!(
-            read_workspace_marker(&marker_path),
+            scan::read_workspace_marker(&marker_path),
             Err(FilesystemBoundaryError::UnsafeAlias)
         ));
     }
@@ -1753,21 +1503,21 @@ mod persisted_root_tests {
             volume_id: (1_u128 << 127 | 7).to_string(),
             file_id: "42".into(),
         };
-        assert!(same_persisted_root(&current, &current));
+        assert!(scan::same_persisted_root(&current, &current));
         let mut legacy = current.clone();
         legacy.volume_id = "16777229".into();
         assert_eq!(
-            same_persisted_root(&legacy, &current),
+            scan::same_persisted_root(&legacy, &current),
             cfg!(target_os = "macos")
         );
         legacy.canonical_path_sha256 = "b".repeat(64);
-        assert!(!same_persisted_root(&legacy, &current));
+        assert!(!scan::same_persisted_root(&legacy, &current));
         legacy.canonical_path_sha256 = current.canonical_path_sha256.clone();
         legacy.file_id = "43".into();
-        assert!(!same_persisted_root(&legacy, &current));
+        assert!(!scan::same_persisted_root(&legacy, &current));
         let mut other_volume = current.clone();
         other_volume.volume_id = (1_u128 << 127 | 8).to_string();
-        assert!(!same_persisted_root(&other_volume, &current));
+        assert!(!scan::same_persisted_root(&other_volume, &current));
     }
 
     #[cfg(target_os = "macos")]
