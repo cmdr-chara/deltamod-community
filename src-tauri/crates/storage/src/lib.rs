@@ -158,12 +158,22 @@ pub fn atomic_write_with<I: FaultIo>(
                     io,
                     &backup_temp,
                     |file| {
+                        #[cfg(unix)]
+                        let source_mode = {
+                            use std::os::unix::fs::PermissionsExt as _;
+                            fs::symlink_metadata(path)?.permissions().mode() & 0o777
+                        };
                         copy_relative_regular_file_to_open_file_verified(
                             parent,
                             Path::new(name),
                             file,
                             size,
                         )?;
+                        #[cfg(unix)]
+                        {
+                            use std::os::unix::fs::PermissionsExt as _;
+                            file.set_permissions(fs::Permissions::from_mode(source_mode))?;
+                        }
                         Ok(())
                     },
                     || {
@@ -473,6 +483,24 @@ mod tests {
         atomic_write_bytes(&q, b"x", false).unwrap();
         assert!(!PathBuf::from(format!("{}.backup", q.display())).exists());
     }
+    #[cfg(unix)]
+    #[test]
+    fn backup_permissions_match_the_masked_source_mode() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let d = tempdir();
+        let path = d.0.join("store.json");
+        fs::write(&path, b"one").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o4750)).unwrap();
+        atomic_write_bytes(&path, b"two", true).unwrap();
+
+        let backup = PathBuf::from(format!("{}.backup", path.display()));
+        assert_eq!(
+            fs::metadata(backup).unwrap().permissions().mode() & 0o7777,
+            0o750
+        );
+    }
+
     #[test]
     fn paths_and_root() {
         for p in [
