@@ -919,7 +919,6 @@ dependencies = [
 name = "deltamod-hash-worker"
 version = "0.1.0"
 dependencies = [
- "deltamod-native-core",
  "fence-windows",
  "hex",
  "serde",
