@@ -394,6 +394,16 @@ fn serialize<T: serde::Serialize>(value: T) -> Result<Value, String> {
     serde_json::to_value(value).map_err(|_| error::internal())
 }
 
+fn valid_legacy_remove_folder(folder: &str) -> bool {
+    !folder.is_empty()
+        && folder.len() <= 128
+        && folder != "."
+        && folder != ".."
+        && folder
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
+}
+
 /// Workflow channels that can be enabled without weakening the native filesystem boundary.
 /// Dialog-owned Electron channels remain unavailable until a Tauri dialog integration exists.
 pub fn dispatch(
@@ -723,12 +733,7 @@ pub fn dispatch(
         )?,
         "removeMod" => {
             let folder = string_arg(data, 0, "removeMod")?;
-            if folder.is_empty()
-                || folder.len() > 128
-                || !folder
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
-            {
+            if !valid_legacy_remove_folder(&folder) {
                 return Err(error::invalid("removeMod"));
             }
             let root = state.data_root.root.join("packets");
@@ -743,7 +748,9 @@ pub fn dispatch(
             {
                 return Err(error::invalid("removeMod"));
             }
-            fs::remove_dir_all(path).map_err(|_| error::internal())?;
+            let canonical_root = fs::canonicalize(&root).map_err(|_| error::internal())?;
+            deltamod_tools_runtime::remove_owned_tree(&canonical_root, Path::new(&folder))
+                .map_err(|_| error::internal())?;
             json!(true)
         }
         "preparePatchPlan" => {
@@ -848,6 +855,16 @@ mod tests {
                 }
             }
         })
+    }
+
+    #[test]
+    fn legacy_remove_folder_rejects_current_and_parent_components() {
+        for folder in [".", ".."] {
+            assert!(!valid_legacy_remove_folder(folder));
+        }
+        for folder in ["mod", "mod-1", ".hidden"] {
+            assert!(valid_legacy_remove_folder(folder));
+        }
     }
 
     #[test]
