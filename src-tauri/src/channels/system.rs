@@ -197,6 +197,16 @@ fn open_folder(
         .map_err(|_| error::internal())
 }
 
+fn valid_mod_folder_name(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value != "."
+        && value != ".."
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
+}
+
 fn flag_name(value: &str) -> Option<String> {
     if (1..=64).contains(&value.len())
         && value
@@ -403,13 +413,7 @@ pub fn dispatch(
             &data
                 .first()
                 .and_then(Value::as_str)
-                .filter(|folder| {
-                    !folder.is_empty()
-                        && folder.len() <= 128
-                        && folder.bytes().all(|byte| {
-                            byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_')
-                        })
-                })
+                .filter(|folder| valid_mod_folder_name(folder))
                 .map(|folder| state.data_root.root.join("packets").join(folder))
                 .unwrap_or_else(|| state.data_root.root.join("packets")),
             &state.data_root.root,
@@ -616,7 +620,7 @@ fn directory_usage(root: &Path) -> Result<u64, String> {
 mod tests {
     use super::{
         deltamod_cli_releases_url, flag_database_path, flag_name, installation_link_filename,
-        require_no_renderer_arguments, sanitize_installation_name,
+        require_no_renderer_arguments, sanitize_installation_name, valid_mod_folder_name,
         validate_flag_database_candidate, FixedPathError, DELTAMOD_CLI_RELEASES_URL,
         FLAG_DATABASE_FILE, UNIQUE_SYSTEM_DIRECTORY,
     };
@@ -702,6 +706,16 @@ mod tests {
     #[cfg(not(any(unix, windows)))]
     fn remove_directory_symlink(_path: &Path) -> io::Result<()> {
         Ok(())
+    }
+
+    #[test]
+    fn mod_folder_names_reject_current_and_parent_components() {
+        for folder in [".", ".."] {
+            assert!(!valid_mod_folder_name(folder));
+        }
+        for folder in ["mod", "mod-1", ".hidden"] {
+            assert!(valid_mod_folder_name(folder));
+        }
     }
 
     #[test]
