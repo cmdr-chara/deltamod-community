@@ -105,7 +105,9 @@ pub fn atomic_write_json<T: Serialize>(
     value: &T,
     backup: bool,
 ) -> Result<(), StorageError> {
-    atomic_write_bytes(path, &serde_json::to_vec_pretty(value)?, backup)
+    let mut bytes = serde_json::to_vec_pretty(value)?;
+    bytes.push(b'\n');
+    atomic_write_bytes(path, &bytes, backup)
 }
 pub fn atomic_write_with<I: FaultIo>(
     io: &I,
@@ -499,6 +501,15 @@ mod tests {
             fs::metadata(backup).unwrap().permissions().mode() & 0o7777,
             0o750
         );
+    }
+
+    #[test]
+    fn json_writes_include_the_node_trailing_newline() {
+        let d = tempdir();
+        let path = d.0.join("store.json");
+        atomic_write_json(&path, &serde_json::json!({ "ok": true }), false).unwrap();
+        let bytes = fs::read(path).unwrap();
+        assert_eq!(bytes, b"{\n  \"ok\": true\n}\n");
     }
 
     #[test]
