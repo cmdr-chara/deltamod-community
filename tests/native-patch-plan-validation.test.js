@@ -134,6 +134,24 @@ describe('native patch-plan approval', () => {
             .rejects.toThrow(/hardlink/i);
     });
 
+    it('rejects patch sources over artifact and aggregate size limits', async () => {
+        const data = fixture();
+        const source = path.join(data.mod, 'files', 'source.bin');
+        fs.truncateSync(source, 8 * 1024 * 1024 * 1024 + 1);
+        await expect(validatePatchPlanNative(request(data, [{}]), { sidecarPath: debugBinary() }))
+            .rejects.toThrow(/artifact size limits/i);
+
+        fs.truncateSync(source, 8 * 1024 * 1024 * 1024);
+        const patches = Array.from({ length: 5 }, (_, index) => ({
+            to: `target-${index}.bin`,
+            mappedTarget: `target-${index}.bin`
+        }));
+        await expect(validatePatchPlanNative(request(data, patches), { sidecarPath: debugBinary() }))
+            .rejects.toThrow(/artifact size limits/i);
+        await expect(validatePatchPlanNative(request(data, patches.slice(0, 4)), { sidecarPath: debugBinary() }))
+            .resolves.toMatchObject({ operationCount: 4 });
+    });
+
     it('rejects linked target ancestors', async () => {
         const data = fixture();
         const outside = path.join(data.root, 'outside');

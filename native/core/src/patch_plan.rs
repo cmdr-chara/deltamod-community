@@ -10,6 +10,8 @@ use crate::path_security::{is_within_with_case, validate_relative_path, CaseSens
 
 pub const MAX_PATCHES: usize = 10_000;
 pub const MAX_STRING_BYTES: usize = 32_768;
+pub const MAX_PATCH_SOURCE_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+pub const MAX_PATCH_TOTAL_SOURCE_BYTES: u64 = 32 * 1024 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PatchPlatform {
@@ -130,6 +132,7 @@ pub fn validate_patch_plan(
     snapshotted.insert(request.game_root.clone());
     let mut owners = HashMap::<String, (OwnerKind, String)>::new();
     let mut operation_targets = HashSet::<String>::new();
+    let mut remaining_patch_bytes = MAX_PATCH_TOTAL_SOURCE_BYTES;
 
     for candidate in &request.patches {
         validate_candidate_strings(candidate)?;
@@ -144,7 +147,14 @@ pub fn validate_patch_plan(
         if !is_within_with_case(&mod_root, &canonical_source, false, case) {
             return invalid("Patch source escapes its mod root.");
         }
-        require_regular_file(&source, &format!("Patch source \"{}\"", candidate.patch))?;
+        let source_metadata =
+            require_regular_file(&source, &format!("Patch source \"{}\"", candidate.patch))?;
+        if source_metadata.len() > MAX_PATCH_SOURCE_BYTES
+            || source_metadata.len() > remaining_patch_bytes
+        {
+            return invalid("Patch plan exceeds the supported artifact size limits.");
+        }
+        remaining_patch_bytes -= source_metadata.len();
         push_snapshot(&source, &mut snapshots, &mut snapshotted)?;
 
         checked_relative(&candidate.to, "Patch target")?;
@@ -302,7 +312,7 @@ fn validate_target_ancestry(root: &Path, relative: &Path) -> Result<(), PatchPla
     Ok(())
 }
 
-fn require_regular_file(path: &Path, description: &str) -> Result<(), PatchPlanError> {
+fn require_regular_file(path: &Path, description: &str) -> Result<fs::Metadata, PatchPlanError> {
     let metadata = metadata_without_links(path, description)?;
     if !metadata.is_file() {
         return invalid(format!("{description} is not a regular file."));
@@ -312,7 +322,7 @@ fn require_regular_file(path: &Path, description: &str) -> Result<(), PatchPlanE
             "{description} is a hardlink and cannot be patched safely."
         ));
     }
-    Ok(())
+    Ok(metadata)
 }
 
 fn validate_csx(
@@ -610,6 +620,39 @@ mod tests {
                 validate_patch_plan(&fixture.request(PatchPlatform::Linux, vec![patch])).is_err()
             );
         }
+    }
+
+    #[test]
+    fn rejects_oversized_and_aggregate_patch_sources() {
+        let fixture = Fixture::new();
+        let source = fixture.mod_root.join("source.bin");
+        let file = fs::File::options().write(true).open(&source).unwrap();
+        file.set_len(MAX_PATCH_SOURCE_BYTES + 1).unwrap();
+        drop(file);
+        let patch = fixture.candidate(PatchType::Override, "target");
+        assert!(
+            validate_patch_plan(&fixture.request(PatchPlatform::Linux, vec![patch]))
+                .unwrap_err()
+                .to_string()
+                .contains("artifact size limits")
+        );
+
+        let file = fs::File::options().write(true).open(&source).unwrap();
+        file.set_len(MAX_PATCH_SOURCE_BYTES).unwrap();
+        drop(file);
+        let patches = (0..5)
+            .map(|index| fixture.candidate(PatchType::Override, &format!("target-{index}")))
+            .collect::<Vec<_>>();
+        assert!(
+            validate_patch_plan(&fixture.request(PatchPlatform::Linux, patches))
+                .unwrap_err()
+                .to_string()
+                .contains("artifact size limits")
+        );
+        let patches = (0..4)
+            .map(|index| fixture.candidate(PatchType::Override, &format!("target-{index}")))
+            .collect::<Vec<_>>();
+        assert!(validate_patch_plan(&fixture.request(PatchPlatform::Linux, patches)).is_ok());
     }
 
     #[test]

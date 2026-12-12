@@ -4,6 +4,7 @@ use super::{
 };
 use deltamod_native_core::patch_plan::{
     validate_patch_plan, PatchCandidate, PatchPlanRequest, PatchPlatform, PatchType,
+    MAX_PATCH_SOURCE_BYTES, MAX_PATCH_TOTAL_SOURCE_BYTES,
 };
 use deltamod_tools_runtime::{
     copy_relative_regular_file_verified, g3m_apply, g3m_merge, inspect_directory_identity,
@@ -18,8 +19,8 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-pub const MAX_STAGED_ARTIFACT_BYTES: u64 = 8 * 1024 * 1024 * 1024;
-pub const MAX_STAGED_TOTAL_BYTES: u64 = 32 * 1024 * 1024 * 1024;
+pub const MAX_STAGED_ARTIFACT_BYTES: u64 = MAX_PATCH_SOURCE_BYTES;
+pub const MAX_STAGED_TOTAL_BYTES: u64 = MAX_PATCH_TOTAL_SOURCE_BYTES;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
