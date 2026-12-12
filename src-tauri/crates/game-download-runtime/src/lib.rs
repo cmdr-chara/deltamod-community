@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -473,7 +473,25 @@ impl Runtime {
             let _ = fs::remove_file(&part_path).await;
             return Err(RuntimeError::Cancelled);
         }
-        if fs::rename(&part_path, &final_path).await.is_err() {
+        let part_name = part_path
+            .file_name()
+            .ok_or(RuntimeError::Storage)?
+            .to_os_string();
+        let final_name = final_path
+            .file_name()
+            .ok_or(RuntimeError::Storage)?
+            .to_os_string();
+        let download_root = self.download_root.clone();
+        let published = tokio::task::spawn_blocking(move || {
+            deltamod_tools_runtime::rename_owned_entry(
+                &download_root,
+                Path::new(&part_name),
+                Path::new(&final_name),
+            )
+        })
+        .await
+        .map_err(|_| RuntimeError::Storage)?;
+        if published.is_err() {
             let _ = fs::remove_file(&part_path).await;
             return Err(RuntimeError::Storage);
         }

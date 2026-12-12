@@ -12,6 +12,12 @@ pub fn rename_owned_tree(root: &Path, from: &Path, to: &Path) -> Result<(), Secu
     platform::rename(root, from, to)
 }
 
+/// Rename an ordinary file or directory without following or replacing links.
+/// Cross-parent moves use handle-relative no-replace operations where supported.
+pub fn rename_owned_entry(root: &Path, from: &Path, to: &Path) -> Result<(), SecurePathError> {
+    platform::rename_entry(root, from, to)
+}
+
 #[cfg(unix)]
 mod platform {
     use super::*;
@@ -115,10 +121,29 @@ mod platform {
         fs::unlinkat(&parent, name, AtFlags::REMOVEDIR).map_err(error)?;
         fs::fsync(&parent).map_err(error)
     }
-    pub(super) fn rename(root: &Path, from: &Path, to: &Path) -> Result<(), SecurePathError> {
+    fn rename_impl(
+        root: &Path,
+        from: &Path,
+        to: &Path,
+        require_directory: bool,
+    ) -> Result<(), SecurePathError> {
         let (source, source_name) = parent(root, from)?;
         let (target, target_name) = parent(root, to)?;
-        let _ordinary_directory = directory_at(&source, &source_name)?;
+        let _ordinary_directory = if require_directory {
+            Some(directory_at(&source, &source_name)?)
+        } else {
+            None
+        };
+        let metadata =
+            fs::statat(&source, &source_name, AtFlags::SYMLINK_NOFOLLOW).map_err(error)?;
+        let kind = FileType::from_raw_mode(metadata.st_mode);
+        if if require_directory {
+            kind != FileType::Directory
+        } else {
+            kind != FileType::Directory && kind != FileType::RegularFile
+        } {
+            return Err(SecurePathError::Unsafe);
+        }
         fs::renameat_with(
             &source,
             source_name,
@@ -129,6 +154,12 @@ mod platform {
         .map_err(error)?;
         fs::fsync(&source).map_err(error)?;
         fs::fsync(&target).map_err(error)
+    }
+    pub(super) fn rename(root: &Path, from: &Path, to: &Path) -> Result<(), SecurePathError> {
+        rename_impl(root, from, to, true)
+    }
+    pub(super) fn rename_entry(root: &Path, from: &Path, to: &Path) -> Result<(), SecurePathError> {
+        rename_impl(root, from, to, false)
     }
 
     #[cfg(test)]
@@ -235,7 +266,12 @@ mod platform {
         drop(child);
         directory.directory().remove_child(&name).map_err(error)
     }
-    pub(super) fn rename(root: &Path, from: &Path, to: &Path) -> Result<(), SecurePathError> {
+    fn rename_impl(
+        root: &Path,
+        from: &Path,
+        to: &Path,
+        require_directory: bool,
+    ) -> Result<(), SecurePathError> {
         let (source_pins, source_parent, source_name) = parents(root, from)?;
         let (_target_pins, target_parent, target_name) = parents(root, to)?;
         let source = source_pins
@@ -244,7 +280,12 @@ mod platform {
             .directory()
             .open_named_child(&source_name)
             .map_err(error)?;
-        if source.metadata().kind != NodeKind::Directory {
+        let kind = source.metadata().kind;
+        if if require_directory {
+            kind != NodeKind::Directory
+        } else {
+            kind != NodeKind::Directory && kind != NodeKind::RegularFile
+        } {
             return Err(SecurePathError::Unsafe);
         }
         drop(source);
@@ -260,10 +301,18 @@ mod platform {
                 .directory()
                 .rename_child_noreplace(&source_name, &target_name)
                 .map_err(error)
-        } else {
+        } else if require_directory {
             // Windows directory renames do not replace an existing directory.
             fs::rename(source_parent.join(source_name), target).map_err(Into::into)
+        } else {
+            Err(SecurePathError::Unsupported)
         }
+    }
+    pub(super) fn rename(root: &Path, from: &Path, to: &Path) -> Result<(), SecurePathError> {
+        rename_impl(root, from, to, true)
+    }
+    pub(super) fn rename_entry(root: &Path, from: &Path, to: &Path) -> Result<(), SecurePathError> {
+        rename_impl(root, from, to, false)
     }
 }
 
@@ -274,6 +323,9 @@ mod platform {
         Err(SecurePathError::Unsupported)
     }
     pub(super) fn rename(_: &Path, _: &Path, _: &Path) -> Result<(), SecurePathError> {
+        Err(SecurePathError::Unsupported)
+    }
+    pub(super) fn rename_entry(_: &Path, _: &Path, _: &Path) -> Result<(), SecurePathError> {
         Err(SecurePathError::Unsupported)
     }
 }
@@ -299,6 +351,26 @@ mod tests {
         assert!(dir.path().join("nested").exists());
         assert!(remove_owned_tree(dir.path(), Path::new(".")).is_err());
     }
+    #[test]
+    fn file_renames_never_overwrite_an_existing_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("from"), b"new").unwrap();
+        fs::write(dir.path().join("to"), b"preserved").unwrap();
+        assert!(rename_owned_entry(dir.path(), Path::new("from"), Path::new("to")).is_err());
+        assert_eq!(fs::read(dir.path().join("to")).unwrap(), b"preserved");
+        rename_owned_entry(dir.path(), Path::new("from"), Path::new("moved")).unwrap();
+        assert_eq!(fs::read(dir.path().join("moved")).unwrap(), b"new");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_rename_sources_are_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("target"), b"content").unwrap();
+        std::os::unix::fs::symlink(dir.path().join("target"), dir.path().join("link")).unwrap();
+        assert!(rename_owned_entry(dir.path(), Path::new("link"), Path::new("moved")).is_err());
+    }
+
     #[cfg(unix)]
     #[test]
     fn links_in_the_tree_are_unlinked_but_never_traversed() {
