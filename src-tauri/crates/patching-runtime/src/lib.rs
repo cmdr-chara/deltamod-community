@@ -288,7 +288,7 @@ fn load_hash_cache(path: &Path) -> HashCache {
     let Ok(bytes) = read_relative_regular_file(parent, Path::new(name), 64 * 1024 * 1024) else {
         return empty();
     };
-    serde_json::from_slice::<HashCache>(&bytes)
+    deltamod_storage_domain::parse_legacy_json::<HashCache>(&bytes)
         .ok()
         .filter(|cache| cache.schema_version == 1)
         .unwrap_or_else(empty)

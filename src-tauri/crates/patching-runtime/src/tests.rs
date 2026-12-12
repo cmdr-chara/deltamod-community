@@ -147,6 +147,19 @@ fn hardlinked_hash_cache_is_ignored() {
 }
 
 #[test]
+fn hash_cache_accepts_the_node_legacy_suffix() {
+    let root = tempfile::tempdir().unwrap();
+    let cache_path = root.path().join("hash.json");
+    fs::write(
+        &cache_path,
+        br#"{"schemaVersion":1,"entries":{"data.win":{"signature":"4:1","sha256":"0000000000000000000000000000000000000000000000000000000000000000"}}}
+## legacy"#,
+    )
+    .unwrap();
+    assert_eq!(load_hash_cache(&cache_path).entries.len(), 1);
+}
+
+#[test]
 fn hash_cache_and_progress_preserve_legacy_shape() {
     let root = tempfile::tempdir().unwrap();
     let game = root.path().join("game");
