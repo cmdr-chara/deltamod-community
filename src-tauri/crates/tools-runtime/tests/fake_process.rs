@@ -1,11 +1,12 @@
 use deltamod_tools_runtime::{
     run_bounded, run_bounded_with_cancel, verify_tool, CancellationToken, CommandSpec,
-    RuntimeError, ToolKind,
+    ProcessRegistry, RuntimeError, ToolKind,
 };
 use std::{
     collections::BTreeMap,
     ffi::OsString,
     fs,
+    io::{BufRead, BufReader},
     path::{Path, PathBuf},
     process::Command,
     sync::{Mutex, MutexGuard, OnceLock},
@@ -380,6 +381,20 @@ fn executable_identity_is_rechecked_at_launch() {
     fs::rename(&replacement, &executable).unwrap();
     let error = run_bounded(&spec, Duration::from_secs(5), 4096).unwrap_err();
     assert!(matches!(error, RuntimeError::ExecutableChanged { .. }));
+}
+
+#[test]
+fn stdout_only_processes_remain_interactive() {
+    let _serial = serial_process_test();
+    let dir = tempfile::tempdir().unwrap();
+    let executable = fake_executable(dir.path());
+    let spec = pinned_spec(executable, dir.path(), vec!["sleep".into()]);
+    let process = ProcessRegistry::default().spawn_stdout_only(&spec).unwrap();
+    let stdout = process.take_stdout().unwrap().unwrap();
+    let mut line = String::new();
+    BufReader::new(stdout).read_line(&mut line).unwrap();
+    assert_eq!(line, "ready\n");
+    process.terminate().unwrap();
 }
 
 #[test]

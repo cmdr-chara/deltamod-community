@@ -18,7 +18,7 @@ use std::{
     fs::{self, File},
     io::{self, Read},
     path::{Path, PathBuf},
-    process::{Child, Command, ExitStatus, Stdio},
+    process::{Child, ChildStdout, Command, ExitStatus, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
@@ -98,6 +98,7 @@ pub enum ToolKind {
     UndertaleModCli,
     WinUi,
     ControllerMode,
+    Butler,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,6 +117,13 @@ pub struct CommandSpec {
     pub env: BTreeMap<OsString, OsString>,
 }
 
+fn max_executable_bytes(kind: ToolKind) -> u64 {
+    match kind {
+        ToolKind::Butler => 256 * 1024 * 1024,
+        _ => u64::MAX,
+    }
+}
+
 impl CommandSpec {
     pub fn pin_to(&mut self, tool: &ToolPath) -> Result<(), RuntimeError> {
         if self.kind != tool.kind || self.executable != tool.path {
@@ -131,7 +139,7 @@ impl CommandSpec {
             .ok_or(RuntimeError::UnpinnedExecutable {
                 kind: self.kind.name(),
             })?;
-        let inspected = inspect_regular_file(&tool.path, u64::MAX)
+        let inspected = inspect_regular_file(&tool.path, max_executable_bytes(tool.kind))
             .map_err(|error| executable_inspection_error(tool.kind, &tool.path, error))?;
         if !inspected.sha256().eq_ignore_ascii_case(sha256) {
             return Err(RuntimeError::HashMismatch {
@@ -441,6 +449,7 @@ impl ToolKind {
             Self::UndertaleModCli => "UndertaleModCli",
             Self::WinUi => "WinUI",
             Self::ControllerMode => "ControllerMode",
+            Self::Butler => "butler",
         }
     }
     pub fn packaged_path(
@@ -751,6 +760,15 @@ impl OwnedProcess {
     pub fn id(&self) -> u64 {
         self.id
     }
+
+    pub fn take_stdout(&self) -> Result<Option<ChildStdout>, RuntimeError> {
+        self.process
+            .child
+            .lock()
+            .map_err(|_| RuntimeError::Registry)
+            .map(|mut child| child.stdout.take())
+    }
+
     pub fn terminate(self) -> Result<(), RuntimeError> {
         self.process.terminate_and_reap()
     }
@@ -770,17 +788,22 @@ pub struct ProcessRegistry {
 }
 impl ProcessRegistry {
     pub fn spawn(&self, spec: &CommandSpec) -> Result<OwnedProcess, RuntimeError> {
-        self.spawn_with_output(spec, true)
+        self.spawn_with_output(spec, true, true)
     }
 
     pub fn spawn_silent(&self, spec: &CommandSpec) -> Result<OwnedProcess, RuntimeError> {
-        self.spawn_with_output(spec, false)
+        self.spawn_with_output(spec, false, false)
+    }
+
+    pub fn spawn_stdout_only(&self, spec: &CommandSpec) -> Result<OwnedProcess, RuntimeError> {
+        self.spawn_with_output(spec, true, false)
     }
 
     fn spawn_with_output(
         &self,
         spec: &CommandSpec,
-        capture_output: bool,
+        capture_stdout: bool,
+        capture_stderr: bool,
     ) -> Result<OwnedProcess, RuntimeError> {
         let (executable, command_env) = pin_command_executable(spec)?;
         #[cfg(windows)]
@@ -798,10 +821,15 @@ impl ProcessRegistry {
             command.env(k, v);
         }
         command.stdin(Stdio::null());
-        if capture_output {
-            command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        if capture_stdout {
+            command.stdout(Stdio::piped());
         } else {
-            command.stdout(Stdio::null()).stderr(Stdio::null());
+            command.stdout(Stdio::null());
+        }
+        if capture_stderr {
+            command.stderr(Stdio::piped());
+        } else {
+            command.stderr(Stdio::null());
         }
         #[cfg(unix)]
         {
@@ -839,15 +867,17 @@ impl ProcessRegistry {
         });
         #[cfg(windows)]
         let executable_verification =
-            inspect_regular_file(&spec.executable, u64::MAX).and_then(|current| {
-                if current == executable_identity {
-                    Ok(())
-                } else {
-                    Err(SecurePathError::Changed)
-                }
-            });
+            inspect_regular_file(&spec.executable, max_executable_bytes(spec.kind)).and_then(
+                |current| {
+                    if current == executable_identity {
+                        Ok(())
+                    } else {
+                        Err(SecurePathError::Changed)
+                    }
+                },
+            );
         #[cfg(not(windows))]
-        let executable_verification = executable.verify_unchanged(u64::MAX);
+        let executable_verification = executable.verify_unchanged(max_executable_bytes(spec.kind));
         if let Err(error) = executable_verification {
             let launch_error = executable_inspection_error(spec.kind, &spec.executable, error);
             process.terminate_and_reap()?;
@@ -1110,8 +1140,9 @@ fn pin_command_executable(
         .ok_or(RuntimeError::UnpinnedExecutable {
             kind: spec.kind.name(),
         })?;
-    let pinned = secure_path::pin_regular_file(&spec.executable, u64::MAX)
-        .map_err(|error| executable_inspection_error(spec.kind, &spec.executable, error))?;
+    let pinned =
+        secure_path::pin_regular_file(&spec.executable, max_executable_bytes(spec.kind))
+            .map_err(|error| executable_inspection_error(spec.kind, &spec.executable, error))?;
     let actual = pinned.verified().sha256();
     if !actual.eq_ignore_ascii_case(&expected) {
         return Err(RuntimeError::HashMismatch {
@@ -1226,6 +1257,33 @@ mod tests {
             ]
         );
     }
+    #[test]
+    fn butler_pinning_keeps_the_executable_size_bound() {
+        let directory = tempfile::tempdir().unwrap();
+        let executable = directory.path().join("butler");
+        let file = File::create(&executable).unwrap();
+        file.set_len(256 * 1024 * 1024 + 1).unwrap();
+        drop(file);
+        let mut spec = CommandSpec {
+            kind: ToolKind::Butler,
+            executable: executable.clone(),
+            argv: Vec::new(),
+            cwd: directory.path().to_owned(),
+            env: BTreeMap::new(),
+        };
+        let error = spec
+            .pin_to(&ToolPath {
+                kind: ToolKind::Butler,
+                path: executable,
+                sha256: Some("0".repeat(64)),
+            })
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            RuntimeError::InvalidExecutable { kind: "butler", .. }
+        ));
+    }
+
     #[test]
     fn environment_is_scrubbed() {
         let e = scrubbed_env();

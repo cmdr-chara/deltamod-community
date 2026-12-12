@@ -1,12 +1,12 @@
 use crate::{CancellationToken, ProviderMetadata, RuntimeError};
+use deltamod_tools_runtime::{CommandSpec, ProcessRegistry, ToolKind, ToolPath};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::{
+    ffi::OsStr,
     fs,
     io::{BufRead, BufReader, Read, Write},
     net::{IpAddr, SocketAddr, TcpStream},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
     sync::mpsc,
     thread,
     time::Duration,
@@ -30,26 +30,84 @@ pub struct ButlerProgress {
     pub current_item: Option<String>,
 }
 
-#[derive(Debug)]
 pub struct ButlerdAdapter {
-    config: ButlerConfig,
+    command_spec: CommandSpec,
 }
 
-struct ChildGuard(Child);
-impl Drop for ChildGuard {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+impl std::fmt::Debug for ButlerdAdapter {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("ButlerdAdapter { .. }")
     }
+}
+
+fn butler_environment() -> std::collections::BTreeMap<std::ffi::OsString, std::ffi::OsString> {
+    let mut env = deltamod_tools_runtime::scrubbed_env();
+    let network_keys: &[&str] = if cfg!(windows) {
+        &["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"]
+    } else {
+        &[
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+            "NO_PROXY",
+            "http_proxy",
+            "https_proxy",
+            "all_proxy",
+            "no_proxy",
+        ]
+    };
+    for key in network_keys.iter().copied().chain([
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "XDG_CONFIG_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_DATA_HOME",
+        "LANG",
+        "LC_ALL",
+        "LC_MESSAGES",
+        "TZ",
+    ]) {
+        if let Some(value) = std::env::var_os(OsStr::new(key)) {
+            env.insert(key.into(), value);
+        }
+    }
+    env
 }
 
 impl ButlerdAdapter {
     pub fn new(config: ButlerConfig) -> Result<Self, RuntimeError> {
-        verify_executable(&config.executable, &config.executable_sha256)?;
         if let Some(parent) = config.database.parent() {
             fs::create_dir_all(parent).map_err(|_| RuntimeError::Storage)?;
         }
-        Ok(Self { config })
+        let mut command_spec = CommandSpec {
+            kind: ToolKind::Butler,
+            executable: config.executable.clone(),
+            argv: vec![
+                "daemon".into(),
+                "--json".into(),
+                "--transport".into(),
+                "tcp".into(),
+                "--keep-alive".into(),
+                "--dbpath".into(),
+                config.database.as_os_str().to_owned(),
+                "--address".into(),
+                "https://itch.io".into(),
+                "--user-agent".into(),
+                config.user_agent.clone().into(),
+                "--destiny-pid".into(),
+                std::process::id().to_string().into(),
+            ],
+            cwd: std::env::current_dir().map_err(|_| RuntimeError::ButlerUnavailable)?,
+            env: butler_environment(),
+        };
+        command_spec
+            .pin_to(&ToolPath {
+                kind: ToolKind::Butler,
+                path: config.executable,
+                sha256: Some(config.executable_sha256),
+            })
+            .map_err(|_| RuntimeError::ButlerUnavailable)?;
+        Ok(Self { command_spec })
     }
 
     pub fn install<F>(
@@ -107,32 +165,15 @@ impl ButlerdAdapter {
         if cancelled.is_cancelled() {
             return Err(RuntimeError::Cancelled);
         }
-        let mut command = Command::new(&self.config.executable);
-        command
-            .arg("daemon")
-            .arg("--json")
-            .arg("--transport")
-            .arg("tcp")
-            .arg("--keep-alive")
-            .arg("--dbpath")
-            .arg(&self.config.database)
-            .arg("--address")
-            .arg("https://itch.io")
-            .arg("--user-agent")
-            .arg(&self.config.user_agent)
-            .arg("--destiny-pid")
-            .arg(std::process::id().to_string())
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        let mut child = ChildGuard(
-            command
-                .spawn()
-                .map_err(|_| RuntimeError::ButlerUnavailable)?,
-        );
-        let stdout = child.0.stdout.take().ok_or(RuntimeError::ButlerProtocol(
-            "listen notification unavailable",
-        ))?;
+        let child = ProcessRegistry::default()
+            .spawn_stdout_only(&self.command_spec)
+            .map_err(|_| RuntimeError::ButlerUnavailable)?;
+        let stdout = child
+            .take_stdout()
+            .map_err(|_| RuntimeError::ButlerProtocol("listen notification unavailable"))?
+            .ok_or(RuntimeError::ButlerProtocol(
+                "listen notification unavailable",
+            ))?;
         let (sender, receiver) = mpsc::sync_channel(1);
         thread::spawn(move || {
             let mut reader = BufReader::new(stdout);
@@ -426,33 +467,4 @@ where
                 .map_err(|_| RuntimeError::ButlerProtocol("interactive cancellation failed"))?;
         }
     }
-}
-
-fn verify_executable(path: &Path, expected: &str) -> Result<(), RuntimeError> {
-    if expected.len() != 64 || !expected.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err(RuntimeError::ButlerUnavailable);
-    }
-    let metadata = fs::symlink_metadata(path).map_err(|_| RuntimeError::ButlerUnavailable)?;
-    if !metadata.is_file()
-        || metadata.file_type().is_symlink()
-        || metadata.len() > 256 * 1024 * 1024
-    {
-        return Err(RuntimeError::ButlerUnavailable);
-    }
-    let mut file = fs::File::open(path).map_err(|_| RuntimeError::ButlerUnavailable)?;
-    let mut hasher = Sha256::new();
-    let mut buffer = [0_u8; 64 * 1024];
-    loop {
-        let read = file
-            .read(&mut buffer)
-            .map_err(|_| RuntimeError::ButlerUnavailable)?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
-    }
-    if !hex::encode(hasher.finalize()).eq_ignore_ascii_case(expected) {
-        return Err(RuntimeError::ButlerUnavailable);
-    }
-    Ok(())
 }

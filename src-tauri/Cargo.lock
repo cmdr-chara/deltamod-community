@@ -897,6 +897,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
+ "deltamod-tools-runtime",
  "ed25519-dalek",
  "futures-util",
  "hex",
