@@ -81,6 +81,21 @@ fn read_commit_journal(
     )))
 }
 
+fn remove_owned_commit_tree(path: &Path) -> Result<(), ImportError> {
+    let Some(parent) = path.parent() else {
+        return Err(ImportError::Destination(
+            "mod replacement cleanup path is invalid",
+        ));
+    };
+    let Some(name) = path.file_name() else {
+        return Err(ImportError::Destination(
+            "mod replacement cleanup path is invalid",
+        ));
+    };
+    deltamod_tools_runtime::remove_owned_tree(parent, Path::new(name))
+        .map_err(|error| ImportError::Io(io::Error::other(error)))
+}
+
 fn lstat_or_none(path: &Path) -> Result<Option<fs::Metadata>, ImportError> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => Ok(Some(metadata)),
@@ -98,7 +113,7 @@ fn remove_generated_commit_dir(path: &Path) -> Result<(), ImportError> {
             "mod replacement staging path is unsafe",
         ));
     }
-    fs::remove_dir_all(path).map_err(ImportError::Io)
+    remove_owned_commit_tree(path)
 }
 
 fn rename_commit_tree(source: &Path, destination: &Path) -> Result<(), ImportError> {
@@ -253,7 +268,10 @@ pub(super) fn commit(
     replacing: bool,
 ) -> Result<(), ImportError> {
     commit_with_cleanup(source, destination, replacing, |path| {
-        fs::remove_dir_all(path)
+        remove_owned_commit_tree(path).map_err(|error| match error {
+            ImportError::Io(error) => error,
+            _ => io::Error::other("mod replacement backup cleanup is unsafe"),
+        })
     })
 }
 
