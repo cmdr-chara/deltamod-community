@@ -74,7 +74,7 @@ impl Runtime {
                 Error::Hash(error.to_string())
             }
         })?;
-        atomic_json(
+        atomic_hash_cache_json(
             &self.hash_cache_path,
             &HashCache {
                 schema_version: 1,

@@ -294,6 +294,15 @@ fn load_hash_cache(path: &Path) -> HashCache {
         .unwrap_or_else(empty)
 }
 
+fn atomic_hash_cache_json(
+    path: &Path,
+    value: &HashCache,
+) -> Result<(), deltamod_storage_domain::StorageError> {
+    let mut bytes = serde_json::to_vec_pretty(value)?;
+    bytes.push(b'\n');
+    deltamod_storage_domain::atomic_write_bytes(path, &bytes, true)
+}
+
 fn read_legacy_required_files(root: &Path) -> Result<Vec<RequiredFile>, String> {
     let bytes = read_relative_regular_file(root, Path::new("meta.toml"), MAX_METADATA_BYTES)
         .map_err(|_| "Missing, unreadable, or unsafe meta.toml.".to_owned())?;

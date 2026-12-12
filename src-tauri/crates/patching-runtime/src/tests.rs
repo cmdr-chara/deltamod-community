@@ -175,8 +175,10 @@ fn hash_cache_and_progress_preserve_legacy_shape() {
             .file_count,
         1
     );
-    let value: Value =
-        serde_json::from_slice(&fs::read(&runtime.hash_cache_path).unwrap()).unwrap();
+    let cache_bytes = fs::read(&runtime.hash_cache_path).unwrap();
+    assert!(cache_bytes.ends_with(b"\n"));
+    assert!(cache_bytes.starts_with(b"{\n  \"schemaVersion\": 1,"));
+    let value: Value = serde_json::from_slice(&cache_bytes).unwrap();
     assert_eq!(value["schemaVersion"], 1);
     assert!(
         value["entries"]["data.win"]["sha256"]
@@ -187,6 +189,51 @@ fn hash_cache_and_progress_preserve_legacy_shape() {
     );
     assert_eq!(events[0].phase, "hashing");
     assert_eq!(events[0].percent, Some(100.0));
+}
+
+#[test]
+fn hash_cache_writes_use_the_node_backup_store_shape() {
+    let root = tempfile::tempdir().unwrap();
+    let cache_path = root.path().join("_game-hashes.json");
+    let mut entries = BTreeMap::new();
+    entries.insert(
+        "data.win".to_owned(),
+        HashEntry {
+            signature: "4:1".into(),
+            sha256: "3a6eb0790f39ac87c94f3856b2dd2c5d110e6811602261a9a923d3bb23adc8b7".into(),
+        },
+    );
+    let first = HashCache {
+        schema_version: 1,
+        entries,
+    };
+    atomic_hash_cache_json(&cache_path, &first).unwrap();
+    let entries = BTreeMap::new();
+    let second = HashCache {
+        schema_version: 1,
+        entries,
+    };
+    atomic_hash_cache_json(&cache_path, &second).unwrap();
+
+    let backup_path = PathBuf::from(format!("{}.backup", cache_path.display()));
+    let backup: Value = serde_json::from_slice(&fs::read(&backup_path).unwrap()).unwrap();
+    assert_eq!(backup["entries"]["data.win"]["signature"], "4:1");
+    assert!(!cache_path.with_extension("json.bak").exists());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let outside = root.path().join("outside.json");
+        let linked = root.path().join("linked.json");
+        fs::write(&outside, b"outside").unwrap();
+        symlink(&outside, &linked).unwrap();
+        assert!(atomic_hash_cache_json(&linked, &second).is_err());
+        assert_eq!(fs::read(&outside).unwrap(), b"outside");
+        assert!(fs::symlink_metadata(&linked)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+    }
 }
 
 #[test]

@@ -168,7 +168,7 @@ impl Runtime {
             );
         }
         if dirty {
-            atomic_json(&self.hash_cache_path, &cache)
+            atomic_hash_cache_json(&self.hash_cache_path, &cache)
                 .map_err(|error| Error::Hash(error.to_string()))?;
         }
         Ok(results)

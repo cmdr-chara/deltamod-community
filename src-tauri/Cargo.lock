@@ -1009,6 +1009,7 @@ dependencies = [
  "deltamod-lifecycle-runtime",
  "deltamod-native-core",
  "deltamod-product-contracts",
+ "deltamod-storage-domain",
  "deltamod-tools-runtime",
  "deltamod-updater-launch-runtime",
  "hex",
