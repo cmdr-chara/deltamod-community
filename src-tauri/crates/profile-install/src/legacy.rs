@@ -99,7 +99,7 @@ impl Runtime {
             Ok(true)
         })();
         if result.is_err() {
-            let _ = fs::remove_dir_all(&profile);
+            let _ = self.remove_owned_directory(&profile);
         }
         result
     }
@@ -206,7 +206,7 @@ impl Runtime {
         let (previous_store, mut store) = match snapshot {
             Ok(snapshot) => snapshot,
             Err(error) => {
-                let _ = fs::remove_dir_all(&destination);
+                let _ = self.remove_owned_directory(&destination);
                 return Err(error);
             }
         };
@@ -226,7 +226,7 @@ impl Runtime {
             // If restoration fails too, retain the replacement so neither possible
             // store value points at files that this rollback has deleted.
             if atomic_write_bytes(&store_path, &previous_store, false).is_ok() {
-                let _ = fs::remove_dir_all(&destination);
+                let _ = self.remove_owned_directory(&destination);
             }
             return Err(error);
         }
