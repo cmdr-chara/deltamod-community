@@ -46,7 +46,7 @@ pub struct Operation {
     pub state: String,
 }
 
-fn relative(root: &Path, value: &str) -> Result<PathBuf, TransactionError> {
+fn normalized_relative(value: &str) -> Result<PathBuf, TransactionError> {
     if value.len() > MAX_STRING_BYTES {
         return Err(TransactionError::Invalid);
     }
@@ -55,7 +55,15 @@ fn relative(root: &Path, value: &str) -> Result<PathBuf, TransactionError> {
     if path == Path::new(".") {
         return Err(TransactionError::Invalid);
     }
-    let result = root.join(path);
+    Ok(path)
+}
+
+fn normalized_relative_name(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
+fn relative(root: &Path, value: &str) -> Result<PathBuf, TransactionError> {
+    let result = root.join(normalized_relative(value)?);
     if !result.starts_with(root) {
         return Err(TransactionError::Invalid);
     }
@@ -538,7 +546,9 @@ pub fn backup(
     target_name: &str,
 ) -> Result<(), TransactionError> {
     validate(journal, game_root)?;
-    let target = relative(game_root, target_name)?;
+    let target_relative = normalized_relative(target_name)?;
+    let target = game_root.join(&target_relative);
+    let target_name = normalized_relative_name(&target_relative);
     let backup_root = relative(
         game_root,
         &format!(
@@ -564,26 +574,26 @@ pub fn backup(
         let backup_name = target_name.to_owned();
         Operation {
             kind: "restore".into(),
-            target: target_name.into(),
+            target: target_name.clone(),
             backup: Some(backup_name.clone()),
             state: "pending".into(),
         }
     } else {
         Operation {
             kind: "remove".into(),
-            target: target_name.into(),
+            target: target_name.clone(),
             backup: None,
             state: "applied".into(),
         }
     };
     journal.operations.push(operation);
     validate(journal, game_root)?;
-    fs::create_dir_all(
-        backup_root.join(Path::new(target_name).parent().unwrap_or(Path::new("."))),
-    )?;
+    if let Some(parent) = target_relative.parent() {
+        fs::create_dir_all(backup_root.join(parent))?;
+    }
     write_journal(journal_path, journal)?;
     if target_exists {
-        let backup = relative(&backup_root, target_name)?;
+        let backup = backup_root.join(&target_relative);
         if fs::symlink_metadata(&backup).is_ok() {
             return Err(TransactionError::Invalid);
         }
@@ -829,6 +839,42 @@ mod tests {
             }],
         };
         assert!(validate(&journal, &game).is_ok());
+    }
+
+    #[test]
+    fn backup_records_normalized_relative_paths() {
+        let root = tempfile::tempdir().unwrap();
+        let game = root.path().join("game");
+        fs::create_dir_all(game.join("data")).unwrap();
+        fs::write(game.join("data/target.txt"), b"original").unwrap();
+        let journal_path = game.join(".deltamod-community-patch-journal.json");
+        let mut journal = Journal {
+            schema_version: 1,
+            transaction_id: "1-1".into(),
+            state: "patching".into(),
+            started_at: None,
+            completed_at: None,
+            operations: Vec::new(),
+        };
+
+        backup(&game, &journal_path, &mut journal, "data%2ftarget.txt").unwrap();
+
+        assert_eq!(journal.operations.len(), 1);
+        assert_eq!(journal.operations[0].target, "data/target.txt");
+        assert_eq!(
+            journal.operations[0].backup.as_deref(),
+            Some("data/target.txt")
+        );
+        assert!(!game.join("data/target.txt").exists());
+        let backup_root = game.join(".deltamod-community-patch-backups").join("1-1");
+        assert_eq!(
+            fs::read(backup_root.join("data/target.txt")).unwrap(),
+            b"original"
+        );
+        assert!(!game.join("data%2ftarget.txt").exists());
+
+        restore(&game, &journal_path, &mut journal).unwrap();
+        assert_eq!(fs::read(game.join("data/target.txt")).unwrap(), b"original");
     }
 
     #[test]

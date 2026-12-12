@@ -44,6 +44,18 @@ describe('native patch transaction worker', () => {
         expect(fs.existsSync(path.join(data.game, '.deltamod-community-patch-journal.json'))).toBe(false);
     });
 
+    it('normalizes encoded backup targets before journaling and restore', () => {
+        const data = fixture();
+        expect(run({ action: 'backup', game_root: data.game, journal: journal(), target: 'data%2ftarget.txt' })).toEqual({ ok: true });
+        const saved = JSON.parse(fs.readFileSync(path.join(data.game, '.deltamod-community-patch-journal.json')));
+        expect(saved.operations).toEqual([{ type: 'restore', target: 'data/target.txt', backup: 'data/target.txt', state: 'applied' }]);
+        expect(fs.existsSync(path.join(data.game, 'data%2ftarget.txt'))).toBe(false);
+        expect(fs.existsSync(path.join(data.game, 'data', 'target.txt'))).toBe(false);
+        fs.writeFileSync(path.join(data.game, 'data', 'target.txt'), 'patched');
+        expect(run({ action: 'restore', game_root: data.game, journal: saved })).toEqual({ ok: true });
+        expect(fs.readFileSync(path.join(data.game, 'data', 'target.txt'), 'utf8')).toBe('original');
+    });
+
     it('omits backup for remove operations and recovers the legacy null shape', () => {
         const data = fixture();
         const target = path.join(data.game, 'data', 'created.txt');
