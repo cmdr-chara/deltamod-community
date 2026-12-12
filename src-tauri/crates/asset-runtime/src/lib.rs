@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+use deltamod_tools_runtime::open_relative_regular_file;
 use std::{
     collections::{HashMap, VecDeque},
     fs::{self, File, Metadata},
@@ -63,6 +64,8 @@ pub struct AssetPlan {
     pub path: PathBuf,
     pub content_type: &'static str,
     pub length: u64,
+    root: PathBuf,
+    relative: PathBuf,
 }
 
 fn percent_decode(value: &str, limit: usize) -> Result<String, Error> {
@@ -363,6 +366,8 @@ impl AssetRuntime {
                         path,
                         content_type: mime(&ext).ok_or(Error::NotAllowed)?,
                         length,
+                        root: auth_root.to_path_buf(),
+                        relative: PathBuf::from(&request.path),
                     })
                 }
                 Err(Error::NotFound) => continue,
@@ -372,7 +377,12 @@ impl AssetRuntime {
         Err(Error::NotFound)
     }
     pub fn open(&self, plan: &AssetPlan) -> Result<File, Error> {
-        File::open(&plan.path).map_err(|_| Error::Io)
+        let file = open_relative_regular_file(&plan.root, &plan.relative, u64::MAX)
+            .map_err(|_| Error::Io)?;
+        if file.metadata().map_err(|_| Error::Io)?.len() != plan.length {
+            return Err(Error::Io);
+        }
+        Ok(file)
     }
     pub fn roots(&self) -> &Roots {
         &self.roots
@@ -630,6 +640,34 @@ mod tests {
         assert_eq!(q.next().unwrap(), Some(Pending::DeepLink("a".into())));
         assert_eq!(q.next().unwrap(), Some(Pending::DeepLink("b".into())));
     }
+    #[cfg(unix)]
+    #[test]
+    fn opening_an_asset_does_not_follow_a_post_resolution_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let (runtime, dir) = runtime();
+        let asset = dir.path().join("built/replaced.png");
+        fs::write(&asset, b"asset").unwrap();
+        let plan = runtime.resolve("theme://x/replaced.png").unwrap();
+        fs::remove_file(&asset).unwrap();
+        let outside = dir.path().join("outside-secret");
+        fs::write(&outside, b"secret").unwrap();
+        symlink(&outside, &asset).unwrap();
+
+        assert!(runtime.open(&plan).is_err());
+    }
+
+    #[test]
+    fn opening_an_asset_rejects_a_size_change_after_resolution() {
+        let (runtime, dir) = runtime();
+        let asset = dir.path().join("built/resized.png");
+        fs::write(&asset, b"asset").unwrap();
+        let plan = runtime.resolve("theme://x/resized.png").unwrap();
+        fs::write(&asset, b"asset-with-a-different-length").unwrap();
+
+        assert!(runtime.open(&plan).is_err());
+    }
+
     #[cfg(unix)]
     #[test]
     fn hardlinks_are_rejected() {

@@ -876,6 +876,7 @@ dependencies = [
 name = "deltamod-asset-runtime"
 version = "0.1.0"
 dependencies = [
+ "deltamod-tools-runtime",
  "tempfile",
 ]
 

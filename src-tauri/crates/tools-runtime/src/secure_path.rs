@@ -145,6 +145,16 @@ impl ExclusiveFileLease {
     }
 }
 
+/// Open a bounded, ordinary single-link file without following any component
+/// below the caller-owned root. The returned descriptor pins the validated inode.
+pub fn open_relative_regular_file(
+    root: &Path,
+    relative: &Path,
+    max_bytes: u64,
+) -> Result<File, SecurePathError> {
+    Ok(open_relative_regular(root, relative, max_bytes)?.file)
+}
+
 pub fn try_lock_relative_file(
     root: &Path,
     relative: &Path,
