@@ -86,6 +86,35 @@ fn secure_replace_at(path: &Path, error: deltamod_tools_runtime::SecurePathError
     }
 }
 
+fn secure_publish_at(path: &Path, error: deltamod_tools_runtime::SecurePathError) -> RuntimeError {
+    match error {
+        deltamod_tools_runtime::SecurePathError::Io(source) => io_at(path, source),
+        deltamod_tools_runtime::SecurePathError::Unsupported => {
+            RuntimeError::Invalid("atomic theme publication is unsupported".into())
+        }
+        _ => RuntimeError::UnsafePath(path.to_path_buf()),
+    }
+}
+
+/// Publish a staged theme tree without overwriting a destination that appears
+/// after the preflight check. The staging and destination roots are siblings
+/// inside the application data root, so the deepest shared ancestor is pinned
+/// for the no-overwrite rename.
+fn rename_theme_tree(staging: &Path, final_dir: &Path) -> Result<()> {
+    let root = staging
+        .ancestors()
+        .find(|ancestor| final_dir.starts_with(ancestor))
+        .ok_or_else(|| RuntimeError::Invalid("theme paths share no ancestor".into()))?;
+    let from = staging
+        .strip_prefix(root)
+        .map_err(|_| RuntimeError::Invalid("theme staging escaped its root".into()))?;
+    let to = final_dir
+        .strip_prefix(root)
+        .map_err(|_| RuntimeError::Invalid("theme destination escaped its root".into()))?;
+    deltamod_tools_runtime::rename_owned_tree(root, from, to)
+        .map_err(|error| secure_publish_at(final_dir, error))
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum EventIntent {
@@ -742,7 +771,7 @@ impl ThemeService {
                 fs::write(&destination, asset.bytes).map_err(|e| io_at(&destination, e))?;
             }
             atomic_json(&staging.join("theme.json"), &theme)?;
-            fs::rename(&staging, &final_dir).map_err(|e| io_at(&final_dir, e))?;
+            rename_theme_tree(&staging, &final_dir)?;
             rt.emit(EventIntent::ThemesChanged);
             Ok(())
         })
@@ -1049,5 +1078,26 @@ mod tests {
         }
         assert!(r.themes().list().is_ok());
         assert!(r.themes().get("x").is_err())
+    }
+
+    #[test]
+    fn theme_publish_never_overwrites_a_collision() {
+        let root = tempdir().unwrap();
+        let base = root.path();
+        let staging = base.join("data/staging/theme-x");
+        fs::create_dir_all(&staging).unwrap();
+        fs::write(staging.join("theme.json"), b"{}").unwrap();
+        let final_dir = base.join("themes/x");
+        fs::create_dir_all(&final_dir).unwrap();
+        fs::write(final_dir.join("preserved"), b"preserved").unwrap();
+
+        assert!(rename_theme_tree(&staging, &final_dir).is_err());
+        assert_eq!(fs::read(final_dir.join("preserved")).unwrap(), b"preserved");
+        assert!(staging.join("theme.json").exists());
+
+        let target = base.join("themes/y");
+        rename_theme_tree(&staging, &target).unwrap();
+        assert!(!staging.exists());
+        assert_eq!(fs::read(target.join("theme.json")).unwrap(), b"{}");
     }
 }
