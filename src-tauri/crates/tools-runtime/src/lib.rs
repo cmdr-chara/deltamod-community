@@ -3,7 +3,9 @@
 mod owned_tree;
 mod process;
 mod secure_path;
-pub use owned_tree::{remove_owned_tree, rename_owned_entry, rename_owned_tree};
+pub use owned_tree::{
+    remove_owned_directory, remove_owned_tree, rename_owned_entry, rename_owned_tree,
+};
 pub use process::{
     run_bounded, run_bounded_with_cancel, run_bounded_with_cancel_probe, CancellationToken,
     OwnedProcess, ProcessOutput, ProcessRegistry,

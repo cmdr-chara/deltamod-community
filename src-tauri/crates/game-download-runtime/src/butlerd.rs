@@ -145,7 +145,7 @@ impl ButlerdAdapter {
             &mut progress,
         );
         if result.is_err() {
-            let _ = fs::remove_dir_all(destination);
+            let _ = deltamod_tools_runtime::remove_owned_directory(destination);
         }
         result.map(|()| destination.to_path_buf())
     }

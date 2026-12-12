@@ -3,10 +3,19 @@
 //! Handle-relative mutations for adapter-owned transaction directories. Never
 //! recurse through links, follow a replaced ancestor, or replace a destination.
 use crate::secure_path::{checked_relative_names, SecurePathError};
-use std::{io, path::Path};
+use std::{fs, io, path::Path};
 
 pub fn remove_owned_tree(root: &Path, relative: &Path) -> Result<(), SecurePathError> {
     platform::remove(root, relative)
+}
+
+/// Remove a directory below its canonical parent without reopening the full
+/// destination pathname or recursing through replaced links.
+pub fn remove_owned_directory(path: &Path) -> Result<(), SecurePathError> {
+    let parent = path.parent().ok_or(SecurePathError::Unsafe)?;
+    let name = path.file_name().ok_or(SecurePathError::Unsafe)?;
+    let parent = fs::canonicalize(parent)?;
+    platform::remove(&parent, Path::new(name))
 }
 pub fn rename_owned_tree(root: &Path, from: &Path, to: &Path) -> Result<(), SecurePathError> {
     platform::rename(root, from, to)
@@ -351,6 +360,23 @@ mod tests {
         assert!(dir.path().join("nested").exists());
         assert!(remove_owned_tree(dir.path(), Path::new(".")).is_err());
     }
+    #[test]
+    fn canonical_parent_cleanup_removes_only_the_named_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("parent")).unwrap();
+        fs::create_dir(dir.path().join("parent/managed")).unwrap();
+        fs::write(dir.path().join("parent/managed/partial"), b"partial").unwrap();
+        fs::write(dir.path().join("parent/preserved"), b"preserved").unwrap();
+        remove_owned_directory(&dir.path().join("parent/managed")).unwrap();
+        assert!(!dir.path().join("parent/managed").exists());
+        assert_eq!(
+            fs::read(dir.path().join("parent/preserved")).unwrap(),
+            b"preserved"
+        );
+        fs::write(dir.path().join("file"), b"file").unwrap();
+        assert!(remove_owned_directory(&dir.path().join("file")).is_err());
+    }
+
     #[test]
     fn file_renames_never_overwrite_an_existing_destination() {
         let dir = tempfile::tempdir().unwrap();

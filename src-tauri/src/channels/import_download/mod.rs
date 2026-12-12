@@ -621,7 +621,7 @@ fn download_game(app: &AppHandle, state: &AppState, data: &[Value]) -> Result<Va
                 .map_err(|_| error::internal())?
                 .remove(&operation_id.to_string());
             if result.is_err() {
-                let _ = fs::remove_dir_all(destination);
+                let _ = deltamod_tools_runtime::remove_owned_directory(&destination);
             }
             result
         }
