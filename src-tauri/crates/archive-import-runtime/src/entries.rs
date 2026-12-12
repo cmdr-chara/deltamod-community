@@ -1,6 +1,6 @@
 use super::{
-    check_cancelled, clone_file_at_start, ArchiveFormat, EntryKind, EntryPlan, ImportError,
-    Inventory, Limits, COPY_BUFFER_BYTES,
+    check_cancelled, clone_file_at_start, ArchiveFormat, ArchiveSource, EntryKind, EntryPlan,
+    ImportError, Inventory, Limits, COPY_BUFFER_BYTES,
 };
 use flate2::read::GzDecoder;
 use sevenz_rust2::{Archive as SevenArchive, ArchiveReader as SevenReader, Password};
@@ -134,7 +134,7 @@ fn finish_inventory(
 }
 
 pub(super) fn inventory(
-    archive: &Path,
+    archive: &ArchiveSource,
     format: ArchiveFormat,
     decoded_lzma: Option<&tempfile::NamedTempFile>,
     archive_bytes: u64,
@@ -144,7 +144,7 @@ pub(super) fn inventory(
     let entries = match format {
         ArchiveFormat::Zip => inventory_zip(archive, limits, cancelled)?,
         ArchiveFormat::TarGz => inventory_tar(
-            GzDecoder::new(BufReader::new(File::open(archive)?)),
+            GzDecoder::new(BufReader::new(clone_file_at_start(&archive.file)?)),
             limits,
             cancelled,
         )?,
@@ -158,11 +158,11 @@ pub(super) fn inventory(
 }
 
 fn inventory_zip(
-    path: &Path,
+    archive_source: &ArchiveSource,
     limits: Limits,
     cancelled: &impl Fn() -> bool,
 ) -> Result<Vec<EntryPlan>, ImportError> {
-    let mut archive = zip::ZipArchive::new(File::open(path)?)
+    let mut archive = zip::ZipArchive::new(clone_file_at_start(&archive_source.file)?)
         .map_err(|error| ImportError::Format(error.to_string()))?;
     if archive.len() > limits.max_entries {
         return Err(ImportError::Limit("archive entry count limit exceeded"));
@@ -233,12 +233,13 @@ pub(crate) fn inventory_tar<R: Read>(
 }
 
 fn inventory_seven(
-    path: &Path,
+    archive_source: &ArchiveSource,
     limits: Limits,
     cancelled: &impl Fn() -> bool,
 ) -> Result<Vec<EntryPlan>, ImportError> {
-    let archive =
-        SevenArchive::open(path).map_err(|error| ImportError::Format(error.to_string()))?;
+    let mut source = clone_file_at_start(&archive_source.file)?;
+    let archive = SevenArchive::read(&mut source, &Password::empty())
+        .map_err(|error| ImportError::Format(error.to_string()))?;
     if archive.files.len() > limits.max_entries {
         return Err(ImportError::Limit("archive entry count limit exceeded"));
     }
@@ -315,7 +316,7 @@ fn validate_seven_block_ratios(
 }
 
 pub(super) fn extract(
-    archive: &Path,
+    archive: &ArchiveSource,
     format: ArchiveFormat,
     decoded_lzma: Option<&tempfile::NamedTempFile>,
     inventory: &Inventory,
@@ -326,7 +327,7 @@ pub(super) fn extract(
     match format {
         ArchiveFormat::Zip => extract_zip(archive, inventory, staging, limits, cancelled),
         ArchiveFormat::TarGz => extract_tar(
-            GzDecoder::new(BufReader::new(File::open(archive)?)),
+            GzDecoder::new(BufReader::new(clone_file_at_start(&archive.file)?)),
             inventory,
             staging,
             limits,
@@ -396,13 +397,13 @@ fn copy_bounded<R: Read + ?Sized>(
 }
 
 fn extract_zip(
-    path: &Path,
+    archive_source: &ArchiveSource,
     inventory: &Inventory,
     staging: &Path,
     limits: Limits,
     cancelled: &impl Fn() -> bool,
 ) -> Result<(), ImportError> {
-    let mut archive = zip::ZipArchive::new(File::open(path)?)
+    let mut archive = zip::ZipArchive::new(clone_file_at_start(&archive_source.file)?)
         .map_err(|error| ImportError::Format(error.to_string()))?;
     for (index, plan) in inventory.entries.iter().enumerate() {
         let mut entry = archive
@@ -433,7 +434,7 @@ fn extract_tar<R: Read>(
 }
 
 pub(crate) fn extract_seven(
-    path: &Path,
+    archive_source: &ArchiveSource,
     inventory: &Inventory,
     staging: &Path,
     limits: Limits,
@@ -444,8 +445,11 @@ pub(crate) fn extract_seven(
         .iter()
         .map(|plan| (plan.folded.clone(), plan))
         .collect::<BTreeMap<_, _>>();
-    let mut reader = SevenReader::open(path, Password::empty())
-        .map_err(|error| ImportError::Format(error.to_string()))?;
+    let mut reader = SevenReader::new(
+        clone_file_at_start(&archive_source.file)?,
+        Password::empty(),
+    )
+    .map_err(|error| ImportError::Format(error.to_string()))?;
     reader
         .for_each_entries(|entry, stream| {
             let (_, folded) = normalize_entry(entry.name(), limits)

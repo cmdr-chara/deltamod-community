@@ -5,6 +5,7 @@ use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::SystemTime;
 use tempfile::{Builder, TempDir};
 use thiserror::Error;
 
@@ -23,6 +24,38 @@ fn clone_file_at_start(file: &File) -> io::Result<File> {
     let mut cloned = file.try_clone()?;
     cloned.seek(SeekFrom::Start(0))?;
     Ok(cloned)
+}
+
+struct ArchiveSource {
+    file: File,
+    len: u64,
+    modified: SystemTime,
+}
+
+fn open_archive_source(archive: &Path) -> Result<ArchiveSource, ImportError> {
+    let parent = archive
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let name = archive.file_name().ok_or(ImportError::InvalidSource)?;
+    let parent = fs::canonicalize(parent).map_err(|_| ImportError::InvalidSource)?;
+    let file =
+        deltamod_tools_runtime::open_relative_regular_file(&parent, Path::new(name), u64::MAX)
+            .map_err(|_| ImportError::InvalidSource)?;
+    let metadata = file.metadata()?;
+    Ok(ArchiveSource {
+        file,
+        len: metadata.len(),
+        modified: metadata.modified()?,
+    })
+}
+
+fn verify_archive_source_stable(source: &ArchiveSource) -> Result<(), ImportError> {
+    let metadata = source.file.metadata()?;
+    if metadata.len() != source.len || metadata.modified()? != source.modified {
+        return Err(ImportError::InvalidSource);
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -250,7 +283,7 @@ impl<C: Fn() -> bool> Write for LimitedWriter<'_, C> {
 }
 
 fn decode_lzma<C: Fn() -> bool>(
-    archive: &Path,
+    archive: &ArchiveSource,
     limit: u64,
     cancelled: &C,
 ) -> Result<tempfile::NamedTempFile, ImportError> {
@@ -261,21 +294,23 @@ fn decode_lzma<C: Fn() -> bool>(
         limit,
         cancelled,
     };
-    lzma_rs::lzma_decompress(&mut BufReader::new(File::open(archive)?), &mut writer).map_err(
-        |error| {
-            if cancelled() {
-                ImportError::Cancelled
-            } else {
-                ImportError::Format(error.to_string())
-            }
-        },
-    )?;
+    lzma_rs::lzma_decompress(
+        &mut BufReader::new(clone_file_at_start(&archive.file)?),
+        &mut writer,
+    )
+    .map_err(|error| {
+        if cancelled() {
+            ImportError::Cancelled
+        } else {
+            ImportError::Format(error.to_string())
+        }
+    })?;
     writer.flush()?;
     Ok(decoded)
 }
 
 fn decode_lzma_once<C: Fn() -> bool>(
-    archive: &Path,
+    archive: &ArchiveSource,
     format: ArchiveFormat,
     limits: Limits,
     cancelled: &C,
@@ -287,7 +322,12 @@ fn decode_lzma_once<C: Fn() -> bool>(
 }
 
 pub fn detect_format(path: &Path) -> Result<ArchiveFormat, ImportError> {
-    let mut file = File::open(path)?;
+    let source = open_archive_source(path)?;
+    detect_format_file(&source)
+}
+
+fn detect_format_file(source: &ArchiveSource) -> Result<ArchiveFormat, ImportError> {
+    let mut file = clone_file_at_start(&source.file)?;
     let mut signature = [0_u8; 8];
     let read = file.read(&mut signature)?;
     let bytes = &signature[..read];
@@ -337,12 +377,8 @@ pub fn stage_mod_archive<C: Fn() -> bool>(
 ) -> Result<StagedModArchive, ImportError> {
     check_cancelled(&cancelled)?;
     validate_limits(limits)?;
-    let source = fs::symlink_metadata(archive).map_err(|_| ImportError::InvalidSource)?;
-    if !source.file_type().is_file()
-        || source.file_type().is_symlink()
-        || source.len() == 0
-        || source.len() > limits.max_archive_bytes
-    {
+    let source = open_archive_source(archive)?;
+    if source.len == 0 || source.len > limits.max_archive_bytes {
         return Err(ImportError::InvalidSource);
     }
     fs::create_dir_all(staging_parent)?;
@@ -351,27 +387,22 @@ pub fn stage_mod_archive<C: Fn() -> bool>(
         return Err(ImportError::Destination("archive staging parent is unsafe"));
     }
     let staging_parent = fs::canonicalize(staging_parent)?;
-    let format = detect_format(archive)?;
-    let decoded_lzma = decode_lzma_once(archive, format, limits, &cancelled)?;
+    let format = detect_format_file(&source)?;
+    let decoded_lzma = decode_lzma_once(&source, format, limits, &cancelled)?;
     let inventory = inventory(
-        archive,
+        &source,
         format,
         decoded_lzma.as_ref(),
-        source.len(),
+        source.len,
         limits,
         &cancelled,
     )?;
-    let source_after_inventory = fs::metadata(archive)?;
-    if source_after_inventory.len() != source.len()
-        || source_after_inventory.modified().ok() != source.modified().ok()
-    {
-        return Err(ImportError::InvalidSource);
-    }
+    verify_archive_source_stable(&source)?;
     let staging = Builder::new()
         .prefix(".mod-lifecycle-")
         .tempdir_in(staging_parent)?;
     extract(
-        archive,
+        &source,
         format,
         decoded_lzma.as_ref(),
         &inventory,
@@ -379,6 +410,7 @@ pub fn stage_mod_archive<C: Fn() -> bool>(
         limits,
         &cancelled,
     )?;
+    verify_archive_source_stable(&source)?;
     validate_tree(staging.path(), limits, &cancelled)?;
     let content_root = identify_content_root(staging.path())?;
     normalize_legacy_manifest(&content_root, limits.max_manifest_bytes)?;
@@ -422,12 +454,8 @@ pub fn import_game_archive<C: Fn() -> bool>(
     {
         return Err(ImportError::Destination("invalid game destination"));
     }
-    let source = fs::symlink_metadata(archive).map_err(|_| ImportError::InvalidSource)?;
-    if !source.is_file()
-        || source.file_type().is_symlink()
-        || source.len() == 0
-        || source.len() > limits.max_archive_bytes
-    {
+    let source = open_archive_source(archive)?;
+    if source.len == 0 || source.len > limits.max_archive_bytes {
         return Err(ImportError::InvalidSource);
     }
     let parent = destination
@@ -441,23 +469,20 @@ pub fn import_game_archive<C: Fn() -> bool>(
         ));
     }
     let parent = fs::canonicalize(parent)?;
-    let format = detect_format(archive)?;
-    let decoded_lzma = decode_lzma_once(archive, format, limits, &cancelled)?;
+    let format = detect_format_file(&source)?;
+    let decoded_lzma = decode_lzma_once(&source, format, limits, &cancelled)?;
     let inventory = inventory(
-        archive,
+        &source,
         format,
         decoded_lzma.as_ref(),
-        source.len(),
+        source.len,
         limits,
         &cancelled,
     )?;
-    let after = fs::metadata(archive)?;
-    if after.len() != source.len() || after.modified().ok() != source.modified().ok() {
-        return Err(ImportError::InvalidSource);
-    }
+    verify_archive_source_stable(&source)?;
     let staging = Builder::new().prefix(".game-import-").tempdir_in(&parent)?;
     extract(
-        archive,
+        &source,
         format,
         decoded_lzma.as_ref(),
         &inventory,
@@ -465,6 +490,7 @@ pub fn import_game_archive<C: Fn() -> bool>(
         limits,
         &cancelled,
     )?;
+    verify_archive_source_stable(&source)?;
     validate_tree(staging.path(), limits, &cancelled)?;
     let content_root = identify_content_root(staging.path())?;
     let executable_path = content_root.join(executable);
@@ -515,12 +541,8 @@ where
     if destination.exists() {
         return Err(ImportError::Destination("destination already exists"));
     }
-    let source = fs::symlink_metadata(archive).map_err(|_| ImportError::InvalidSource)?;
-    if !source.is_file()
-        || source.file_type().is_symlink()
-        || source.len() == 0
-        || source.len() > limits.max_archive_bytes
-    {
+    let source = open_archive_source(archive)?;
+    if source.len == 0 || source.len > limits.max_archive_bytes {
         return Err(ImportError::InvalidSource);
     }
     let parent = destination
@@ -532,25 +554,22 @@ where
         return Err(ImportError::Destination("destination parent is unsafe"));
     }
     let parent = fs::canonicalize(parent)?;
-    let format = detect_format(archive)?;
-    let decoded_lzma = decode_lzma_once(archive, format, limits, &cancelled)?;
+    let format = detect_format_file(&source)?;
+    let decoded_lzma = decode_lzma_once(&source, format, limits, &cancelled)?;
     let inventory = inventory(
-        archive,
+        &source,
         format,
         decoded_lzma.as_ref(),
-        source.len(),
+        source.len,
         limits,
         &cancelled,
     )?;
-    let after = fs::metadata(archive)?;
-    if after.len() != source.len() || after.modified().ok() != source.modified().ok() {
-        return Err(ImportError::InvalidSource);
-    }
+    verify_archive_source_stable(&source)?;
     let staging = Builder::new()
         .prefix(".archive-extract-")
         .tempdir_in(&parent)?;
     extract(
-        archive,
+        &source,
         format,
         decoded_lzma.as_ref(),
         &inventory,
@@ -558,6 +577,7 @@ where
         limits,
         &cancelled,
     )?;
+    verify_archive_source_stable(&source)?;
     validate_tree(staging.path(), limits, &cancelled)?;
     let content_root = identify_content_root_preserving(staging.path(), &preserve_top_level_dir)?;
     check_cancelled(&cancelled)?;
@@ -622,30 +642,22 @@ where
 {
     check_cancelled(&cancelled)?;
     validate_limits(limits)?;
-    let source = fs::symlink_metadata(archive).map_err(|_| ImportError::InvalidSource)?;
-    if !source.file_type().is_file() || source.file_type().is_symlink() {
-        return Err(ImportError::InvalidSource);
-    }
-    if source.len() == 0 || source.len() > limits.max_archive_bytes {
+    let source = open_archive_source(archive)?;
+    if source.len == 0 || source.len > limits.max_archive_bytes {
         return Err(ImportError::Limit("compressed archive size limit exceeded"));
     }
 
-    let format = detect_format(archive)?;
-    let decoded_lzma = decode_lzma_once(archive, format, limits, &cancelled)?;
+    let format = detect_format_file(&source)?;
+    let decoded_lzma = decode_lzma_once(&source, format, limits, &cancelled)?;
     let inventory = inventory(
-        archive,
+        &source,
         format,
         decoded_lzma.as_ref(),
-        source.len(),
+        source.len,
         limits,
         &cancelled,
     )?;
-    let source_after_inventory = fs::metadata(archive)?;
-    if source_after_inventory.len() != source.len()
-        || source_after_inventory.modified().ok() != source.modified().ok()
-    {
-        return Err(ImportError::InvalidSource);
-    }
+    verify_archive_source_stable(&source)?;
 
     fs::create_dir_all(packet_root)?;
     let packet_root = fs::canonicalize(packet_root)?;
@@ -653,7 +665,7 @@ where
         .prefix(".mod-import-")
         .tempdir_in(&packet_root)?;
     extract(
-        archive,
+        &source,
         format,
         decoded_lzma.as_ref(),
         &inventory,
@@ -661,6 +673,7 @@ where
         limits,
         &cancelled,
     )?;
+    verify_archive_source_stable(&source)?;
     validate_tree(staging.path(), limits, &cancelled)?;
     let content_root = identify_content_root(staging.path())?;
     normalize_legacy_manifest(&content_root, limits.max_manifest_bytes)?;

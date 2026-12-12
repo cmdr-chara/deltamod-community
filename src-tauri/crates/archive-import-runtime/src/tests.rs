@@ -378,6 +378,40 @@ fn rar_archives_get_a_clear_error() {
 }
 
 #[test]
+fn archive_source_descriptor_ignores_path_replacement() {
+    let archive = zip_fixture(&valid_entries());
+    let source = open_archive_source(archive.path()).unwrap();
+    fs::remove_file(archive.path()).unwrap();
+    fs::write(archive.path(), b"replacement-not-an-archive").unwrap();
+
+    assert_eq!(detect_format_file(&source).unwrap(), ArchiveFormat::Zip);
+    let inventory = inventory(
+        &source,
+        ArchiveFormat::Zip,
+        None,
+        source.len,
+        Limits::default(),
+        &|| false,
+    )
+    .unwrap();
+    assert_eq!(inventory.files, 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn archive_source_rejects_hardlinked_files() {
+    let archive = zip_fixture(&valid_entries());
+    let directory = tempfile::tempdir().unwrap();
+    let linked = directory.path().join("linked.zip");
+    fs::hard_link(archive.path(), &linked).unwrap();
+
+    assert!(matches!(
+        open_archive_source(&linked),
+        Err(ImportError::InvalidSource)
+    ));
+}
+
+#[test]
 fn tar_gz_import_is_end_to_end() {
     let mut compressed = Vec::new();
     {
@@ -738,8 +772,9 @@ fn seven_zip_solid_extraction_rejects_corruption_and_declared_size_overrun() {
     assert_eq!(fs::read_dir(packets.path()).unwrap().count(), 0);
 
     let archive = write_fixture(SEVEN_SOLID_FIXTURE);
+    let source = open_archive_source(archive.path()).unwrap();
     let mut plan = inventory(
-        archive.path(),
+        &source,
         ArchiveFormat::SevenZip,
         None,
         SEVEN_SOLID_FIXTURE.len() as u64,
@@ -749,13 +784,7 @@ fn seven_zip_solid_extraction_rejects_corruption_and_declared_size_overrun() {
     .unwrap();
     plan.entries[0].size -= 1;
     let staging = tempfile::tempdir().unwrap();
-    let result = extract_seven(
-        archive.path(),
-        &plan,
-        staging.path(),
-        Limits::default(),
-        &|| false,
-    );
+    let result = extract_seven(&source, &plan, staging.path(), Limits::default(), &|| false);
     assert!(result
         .unwrap_err()
         .to_string()
