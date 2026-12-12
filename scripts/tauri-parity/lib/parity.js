@@ -274,7 +274,7 @@ function readRustSources(directory, repoRoot) {
 
 const REQUIRED_EVENT_PRODUCERS = Object.freeze({
   'leave-controller-mode': path.join('src-tauri', 'src', 'controller.rs'),
-  'protocol-download-progress': path.join('src-tauri', 'src', 'channels', 'import_download', 'mod.rs')
+  'protocol-download-progress': path.join('src-tauri', 'src', 'channels', 'import_download', 'protocol.rs')
 });
 
 function eventProducerReport(files) {
