@@ -2,7 +2,7 @@
 #![warn(clippy::all)]
 
 use std::fs::{self, File};
-use std::io::{self, BufReader, Read, Write};
+use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use tempfile::{Builder, TempDir};
 use thiserror::Error;
@@ -17,6 +17,12 @@ use manifest::{normalize_legacy_manifest, read_manifest};
 pub use raw_package::{RawPackage, RawPatch, RawPlan, MAX_CHAPTER, ROOT_DATA};
 
 const COPY_BUFFER_BYTES: usize = 64 * 1024;
+
+fn clone_file_at_start(file: &File) -> io::Result<File> {
+    let mut cloned = file.try_clone()?;
+    cloned.seek(SeekFrom::Start(0))?;
+    Ok(cloned)
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ArchiveFormat {
@@ -249,7 +255,7 @@ fn decode_lzma<C: Fn() -> bool>(
 ) -> Result<tempfile::NamedTempFile, ImportError> {
     let decoded = tempfile::NamedTempFile::new()?;
     let mut writer = LimitedWriter {
-        file: decoded.reopen()?,
+        file: clone_file_at_start(decoded.as_file())?,
         written: 0,
         limit,
         cancelled,

@@ -1,6 +1,6 @@
 use super::{
-    check_cancelled, decode_lzma, ArchiveFormat, EntryKind, EntryPlan, ImportError, Inventory,
-    Limits, COPY_BUFFER_BYTES,
+    check_cancelled, clone_file_at_start, decode_lzma, ArchiveFormat, EntryKind, EntryPlan,
+    ImportError, Inventory, Limits, COPY_BUFFER_BYTES,
 };
 use flate2::read::GzDecoder;
 use sevenz_rust2::{Archive as SevenArchive, ArchiveReader as SevenReader, Password};
@@ -149,7 +149,7 @@ pub(super) fn inventory(
         )?,
         ArchiveFormat::TarLzma => {
             let decoded = decode_lzma(archive, limits.max_expanded_bytes, cancelled)?;
-            inventory_tar(decoded.reopen()?, limits, cancelled)?
+            inventory_tar(clone_file_at_start(decoded.as_file())?, limits, cancelled)?
         }
         ArchiveFormat::SevenZip => inventory_seven(archive, limits, cancelled)?,
     };
@@ -332,7 +332,13 @@ pub(super) fn extract(
         ),
         ArchiveFormat::TarLzma => {
             let decoded = decode_lzma(archive, limits.max_expanded_bytes, cancelled)?;
-            extract_tar(decoded.reopen()?, inventory, staging, limits, cancelled)
+            extract_tar(
+                clone_file_at_start(decoded.as_file())?,
+                inventory,
+                staging,
+                limits,
+                cancelled,
+            )
         }
         ArchiveFormat::SevenZip => extract_seven(archive, inventory, staging, limits, cancelled),
     }
