@@ -196,21 +196,23 @@ pub(super) fn rename_noreplace_within(
     from: &Path,
     to: &Path,
 ) -> Result<(), TransactionError> {
-    let empty = Path::new("");
-    let source_name = from.file_name().ok_or(TransactionError::Invalid)?;
-    let target_name = to.file_name().ok_or(TransactionError::Invalid)?;
-    let source_parent = root.join(from.parent().unwrap_or(empty));
-    let target_parent = root.join(to.parent().unwrap_or(empty));
-    // Handle-relative no-replace rename: the moving node is opened relative to
-    // its parent without following reparse points and the destination is never
-    // replaced. Ancestor components still resolve by path because this workspace
-    // does not pin them without delete sharing; unlike the previous best-effort
-    // rename, a substituted leaf or occupied destination now fails closed.
+    // Pin both ancestor chains without delete sharing for the whole rename.
+    // While the pins are held no pinned component can be renamed, deleted, or
+    // replaced, so the parent paths handed to the handle-relative primitive
+    // cannot be redirected. The leaf open, reparse rejection, and no-replace
+    // destination enforcement are then atomic inside the primitive itself.
+    let pin_error = |error: deltamod_tools_runtime::SecurePathError| {
+        TransactionError::Io(io::Error::other(error.to_string()))
+    };
+    let source_pins =
+        deltamod_tools_runtime::pin_mutation_ancestors(root, from).map_err(pin_error)?;
+    let target_pins =
+        deltamod_tools_runtime::pin_mutation_ancestors(root, to).map_err(pin_error)?;
     deltamod_windows_cross_rename::rename_across_directories_noreplace(
-        &source_parent,
-        source_name,
-        &target_parent,
-        target_name,
+        source_pins.parent_path(),
+        source_pins.leaf_name(),
+        target_pins.parent_path(),
+        target_pins.leaf_name(),
         None,
     )
     .map_err(|error| TransactionError::Io(io::Error::other(error.to_string())))
