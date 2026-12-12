@@ -382,6 +382,15 @@ fn read_journal_file(path: &Path) -> Result<Journal, TransactionError> {
     serde_json::from_slice(&bytes).map_err(|_| TransactionError::Invalid)
 }
 
+/// Remove one validated leaf through its pinned parent without following links.
+/// Hardlinked or substituted victims fail closed instead of being unlinked.
+fn remove_owned_leaf(path: &Path) -> Result<(), TransactionError> {
+    let parent = path.parent().ok_or(TransactionError::Invalid)?;
+    let name = path.file_name().ok_or(TransactionError::Invalid)?;
+    deltamod_tools_runtime::remove_owned_file(parent, Path::new(name))
+        .map_err(|error| TransactionError::Io(io::Error::other(error.to_string())))
+}
+
 pub fn load_journal(path: &Path) -> Result<Option<Journal>, TransactionError> {
     let backup = journal_backup_path(path);
     if !object_exists(path)? {
@@ -394,7 +403,7 @@ pub fn load_journal(path: &Path) -> Result<Option<Journal>, TransactionError> {
     }
     let journal = read_journal_file(path)?;
     if object_exists(&backup)? {
-        let _ = fs::remove_file(&backup);
+        let _ = remove_owned_leaf(&backup);
         let _ = sync_parent(path);
     }
     Ok(Some(journal))
@@ -430,33 +439,33 @@ pub fn write_journal(path: &Path, journal: &Journal) -> Result<(), TransactionEr
     if !object_exists(path)? {
         rename_noreplace_same_parent(&temp, path)?;
         if let Err(error) = sync_parent(path) {
-            let _ = fs::remove_file(path);
-            let _ = fs::remove_file(&temp);
+            let _ = remove_owned_leaf(path);
+            let _ = remove_owned_leaf(&temp);
             return Err(error);
         }
         return Ok(());
     }
 
     if object_exists(&backup)? {
-        fs::remove_file(&backup)?;
+        remove_owned_leaf(&backup)?;
     }
     journal_path_snapshot(path)?;
     rename_noreplace_same_parent(path, &backup)?;
     if let Err(error) = sync_parent(path) {
         let _ = rename_noreplace_same_parent(&backup, path);
-        let _ = fs::remove_file(&temp);
+        let _ = remove_owned_leaf(&temp);
         return Err(error);
     }
     if let Err(error) = rename_noreplace_same_parent(&temp, path) {
         let _ = rename_noreplace_same_parent(&backup, path);
-        let _ = fs::remove_file(&temp);
+        let _ = remove_owned_leaf(&temp);
         return Err(error);
     }
 
     // Once the new primary exists, an fsync failure is no longer a failed
     // transaction: the synced backup remains a recoverable fallback.
     if sync_parent(path).is_ok() {
-        let _ = fs::remove_file(&backup);
+        let _ = remove_owned_leaf(&backup);
         let _ = sync_parent(path);
     }
     Ok(())
@@ -581,7 +590,7 @@ pub fn restore(
                 if std::os::unix::fs::MetadataExt::nlink(&metadata) != 1 {
                     return Err(TransactionError::Invalid);
                 }
-                fs::remove_file(&target)?;
+                remove_owned_leaf(&target)?;
             }
             safe_parent(&target)?;
             rename_noreplace_in_root(game_root, &backup, &target)?;
@@ -590,21 +599,25 @@ pub fn restore(
                 return Err(TransactionError::Invalid);
             }
             regular(&target)?;
-            fs::remove_file(&target)?;
+            remove_owned_leaf(&target)?;
         }
         journal.operations.pop();
         write_journal(journal_path, journal)?;
     }
-    fs::remove_dir_all(&backup_root).ok();
+    let backup_root_relative =
+        Path::new(".deltamod-community-patch-backups").join(&journal.transaction_id);
+    // Root-anchored owned removal: a backup tree swapped in during restore
+    // fails closed instead of redirecting the recursive cleanup.
+    let _ = deltamod_tools_runtime::remove_owned_tree(game_root, &backup_root_relative);
     if let Some(parent) = backup_root.parent() {
         let _ = fs::remove_dir(parent);
     }
     let fallback = journal_backup_path(journal_path);
     if object_exists(&fallback)? {
-        fs::remove_file(&fallback)?;
+        remove_owned_leaf(&fallback)?;
     }
-    fs::remove_file(journal_path)?;
-    let _ = fs::remove_file(journal_path.with_extension("json.tmp"));
+    remove_owned_leaf(journal_path)?;
+    let _ = remove_owned_leaf(&journal_path.with_extension("json.tmp"));
     let _ = sync_parent(journal_path);
     Ok(())
 }

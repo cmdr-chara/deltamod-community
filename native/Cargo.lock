@@ -72,6 +72,7 @@ dependencies = [
 name = "deltamod-native-core"
 version = "0.1.0"
 dependencies = [
+ "deltamod-tools-runtime",
  "deltamod-windows-cross-rename",
  "fence-windows",
  "rustix",
@@ -106,6 +107,18 @@ dependencies = [
  "deltamod-native-core",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "deltamod-tools-runtime"
+version = "0.1.0"
+dependencies = [
+ "deltamod-windows-cross-rename",
+ "fence-windows",
+ "hex",
+ "rustix",
+ "sha2",
+ "thiserror",
 ]
 
 [[package]]

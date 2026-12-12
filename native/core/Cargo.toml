@@ -5,6 +5,7 @@ edition = "2021"
 license = "EUPL-1.2"
 
 [dependencies]
+deltamod-tools-runtime = { path = "../../src-tauri/crates/tools-runtime" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
