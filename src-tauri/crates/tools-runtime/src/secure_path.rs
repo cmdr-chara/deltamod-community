@@ -224,10 +224,14 @@ pub fn copy_relative_regular_file_verified(
 ) -> Result<VerifiedFile, SecurePathError> {
     let mut source = open_relative_regular(trusted_root, relative_source, max_bytes)?;
     source.verify()?;
-    let mut output = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(destination)?;
+    let mut output_options = OpenOptions::new();
+    output_options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        output_options.mode(source.mode & 0o777);
+    }
+    let mut output = output_options.open(destination)?;
     let mut digest = Sha256::new();
     let mut copied = 0_u64;
     let mut buffer = [0_u8; 64 * 1024];
@@ -349,6 +353,8 @@ struct OpenedRegular {
     identity: StablePathIdentity,
     size: u64,
     #[cfg(unix)]
+    mode: u32,
+    #[cfg(unix)]
     path: PathBuf,
     #[cfg(windows)]
     node: fence_windows::NodeHandle,
@@ -451,6 +457,7 @@ fn open_relative_regular(
         file,
         identity: unix_regular_identity(&metadata),
         size: metadata.len(),
+        mode: metadata.mode(),
         path: trusted_root.join(relative),
     };
     opened.verify()?;
@@ -789,6 +796,11 @@ mod tests {
         let source = source_root.join("source");
         let destination = root.path().join("destination");
         fs::write(&source, b"content").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(&source, fs::Permissions::from_mode(0o4750)).unwrap();
+        }
         let copied = copy_relative_regular_file_verified(
             &source_root,
             Path::new("source"),
@@ -798,6 +810,14 @@ mod tests {
         .unwrap();
         assert_eq!(copied.sha256(), hex::encode(Sha256::digest(b"content")));
         assert_eq!(copied, inspect_regular_file(&destination, 64).unwrap());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            assert_eq!(
+                fs::metadata(&destination).unwrap().permissions().mode() & 0o7777,
+                0o750
+            );
+        }
     }
 
     #[test]
