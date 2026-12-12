@@ -971,6 +971,8 @@ dependencies = [
 name = "deltamod-native-core"
 version = "0.1.0"
 dependencies = [
+ "deltamod-tools-runtime",
+ "deltamod-windows-cross-rename",
  "fence-windows",
  "rustix",
  "serde",
