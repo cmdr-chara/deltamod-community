@@ -1147,57 +1147,6 @@ fn executable_inspection_error(
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WorkspacePlan {
-    pub staging: PathBuf,
-    pub final_root: PathBuf,
-    pub data_file: PathBuf,
-    pub source_sha256: String,
-    pub size: u64,
-}
-pub fn plan_workspace(root: &Path, source: &Path, id: &str) -> Result<WorkspacePlan, RuntimeError> {
-    if !root.is_absolute()
-        || !source.is_absolute()
-        || id.is_empty()
-        || !id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    {
-        return Err(RuntimeError::Workspace(
-            "absolute paths and a safe id are required".into(),
-        ));
-    }
-    let source = regular_file(source, "workspace source")?;
-    let meta =
-        fs::metadata(&source).map_err(|_| RuntimeError::Workspace("source unavailable".into()))?;
-    let final_root = root.join(id);
-    let staging = root.join(format!("{id}.staging"));
-    Ok(WorkspacePlan {
-        data_file: staging
-            .join("editor")
-            .join(source.file_name().unwrap_or_default()),
-        staging,
-        final_root,
-        source_sha256: sha256_file(&source)?,
-        size: meta.len(),
-    })
-}
-pub fn materialize_workspace(plan: &WorkspacePlan, source: &Path) -> Result<(), RuntimeError> {
-    fs::create_dir_all(plan.data_file.parent().unwrap())
-        .map_err(|e| RuntimeError::Workspace(e.to_string()))?;
-    fs::copy(source, &plan.data_file).map_err(|e| RuntimeError::Workspace(e.to_string()))?;
-    let copied =
-        fs::metadata(&plan.data_file).map_err(|e| RuntimeError::Workspace(e.to_string()))?;
-    if copied.len() != plan.size || sha256_file(&plan.data_file)? != plan.source_sha256 {
-        return Err(RuntimeError::Workspace(
-            "workspace copy verification failed".into(),
-        ));
-    }
-    fs::create_dir_all(plan.staging.join("exports"))
-        .map_err(|e| RuntimeError::Workspace(e.to_string()))?;
-    fs::rename(&plan.staging, &plan.final_root).map_err(|e| RuntimeError::Workspace(e.to_string()))
-}
-
 pub fn reveal_folder(path: &Path) -> CommandSpec {
     #[cfg(windows)]
     let (exe, args) = (
