@@ -223,6 +223,15 @@ fn safe_entry(root: &Path, name: &str) -> Result<PathBuf> {
     }
     Ok(p)
 }
+
+fn remove_owned_directory(root: &Path, path: &Path) -> Result<()> {
+    let relative = path
+        .strip_prefix(root)
+        .map_err(|_| RuntimeError::OutsideRoot(path.to_path_buf()))?;
+    deltamod_tools_runtime::remove_owned_tree(root, relative)
+        .map_err(|error| secure_copy_at(path, error))
+}
+
 fn atomic_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     let parent = path
         .parent()
@@ -403,7 +412,7 @@ impl ModService {
                 .ok_or_else(|| RuntimeError::NotFound(uid.to_string().into()))?;
             let path = domain::plan_mod_deletion(&rt.inner.config.mods_root, &m.folder)?.path();
             safe_entry(&rt.inner.config.mods_root, m.folder.as_str())?;
-            fs::remove_dir_all(path).map_err(|e| io_at(&rt.inner.config.mods_root, e))?;
+            remove_owned_directory(&rt.inner.config.mods_root, &path)?;
             let mut state = read_optional_state(&rt.mods().state_path())?;
             state.enabled.retain(|v| v != uid.as_str());
             state.selected_variants.remove(uid.as_str());
@@ -437,7 +446,7 @@ impl ModService {
             if !marker_metadata.is_file() || marker_metadata.file_type().is_symlink() {
                 return Ok(false);
             }
-            fs::remove_dir_all(&path).map_err(|e| io_at(&path, e))?;
+            remove_owned_directory(root, &path)?;
             rt.emit(EventIntent::ModsChanged);
             Ok(true)
         })
@@ -668,7 +677,7 @@ impl ThemeService {
             self.set_active(fallback.as_str())?;
         }
         let p = safe_entry(&self.runtime.inner.config.themes_root, id)?;
-        fs::remove_dir_all(p).map_err(|e| io_at(&self.runtime.inner.config.themes_root, e))?;
+        remove_owned_directory(&self.runtime.inner.config.themes_root, &p)?;
         self.runtime.emit(EventIntent::ThemesChanged);
         Ok(())
     }
@@ -700,7 +709,7 @@ impl ThemeService {
                 .join("staging")
                 .join(format!("theme-{}", id));
             if staging.exists() {
-                fs::remove_dir_all(&staging).map_err(|e| io_at(&staging, e))?;
+                remove_owned_directory(&rt.inner.config.data_root, &staging)?;
             }
             fs::create_dir_all(&staging).map_err(|e| io_at(&staging, e))?;
             for asset in assets {
