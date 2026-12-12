@@ -9,6 +9,11 @@ pub fn remove_owned_tree(root: &Path, relative: &Path) -> Result<(), SecurePathE
     platform::remove(root, relative)
 }
 
+/// Remove one ordinary file below a pinned parent without following links.
+pub fn remove_owned_file(root: &Path, relative: &Path) -> Result<(), SecurePathError> {
+    platform::remove_file(root, relative)
+}
+
 /// Remove a directory below its canonical parent without reopening the full
 /// destination pathname or recursing through replaced links.
 pub fn remove_owned_directory(path: &Path) -> Result<(), SecurePathError> {
@@ -25,6 +30,22 @@ pub fn rename_owned_tree(root: &Path, from: &Path, to: &Path) -> Result<(), Secu
 /// Cross-parent moves use handle-relative no-replace operations where supported.
 pub fn rename_owned_entry(root: &Path, from: &Path, to: &Path) -> Result<(), SecurePathError> {
     platform::rename_entry(root, from, to)
+}
+
+/// Atomically replace one ordinary file with another inside the same pinned
+/// parent. Replacement is explicit: callers must use the no-overwrite rename
+/// when a collision is not part of the transaction format.
+pub fn rename_owned_file_replace(
+    root: &Path,
+    from: &Path,
+    to: &Path,
+) -> Result<(), SecurePathError> {
+    let source = checked_relative_names(from)?;
+    let target = checked_relative_names(to)?;
+    if source[..source.len() - 1] != target[..target.len() - 1] {
+        return Err(SecurePathError::Unsupported);
+    }
+    platform::rename_file_replace(root, from, to)
 }
 
 #[cfg(unix)]
@@ -130,6 +151,18 @@ mod platform {
         fs::unlinkat(&parent, name, AtFlags::REMOVEDIR).map_err(error)?;
         fs::fsync(&parent).map_err(error)
     }
+    pub(super) fn remove_file(root: &Path, relative: &Path) -> Result<(), SecurePathError> {
+        let (parent, name) = parent(root, relative)?;
+        let metadata = fs::statat(&parent, &name, AtFlags::SYMLINK_NOFOLLOW).map_err(error)?;
+        if FileType::from_raw_mode(metadata.st_mode) != FileType::RegularFile
+            || metadata.st_nlink != 1
+        {
+            return Err(SecurePathError::Unsafe);
+        }
+        fs::unlinkat(&parent, &name, AtFlags::empty()).map_err(error)?;
+        fs::fsync(&parent).map_err(error)
+    }
+
     fn rename_impl(
         root: &Path,
         from: &Path,
@@ -169,6 +202,23 @@ mod platform {
     }
     pub(super) fn rename_entry(root: &Path, from: &Path, to: &Path) -> Result<(), SecurePathError> {
         rename_impl(root, from, to, false)
+    }
+    pub(super) fn rename_file_replace(
+        root: &Path,
+        from: &Path,
+        to: &Path,
+    ) -> Result<(), SecurePathError> {
+        let (parent, source_name) = parent(root, from)?;
+        let target_name = checked_relative_names(to)?.last().unwrap().clone();
+        let metadata =
+            fs::statat(&parent, &source_name, AtFlags::SYMLINK_NOFOLLOW).map_err(error)?;
+        if FileType::from_raw_mode(metadata.st_mode) != FileType::RegularFile
+            || metadata.st_nlink != 1
+        {
+            return Err(SecurePathError::Unsafe);
+        }
+        fs::renameat(&parent, &source_name, &parent, &target_name).map_err(error)?;
+        fs::fsync(&parent).map_err(error)
     }
 
     #[cfg(test)]
@@ -275,6 +325,24 @@ mod platform {
         drop(child);
         directory.directory().remove_child(&name).map_err(error)
     }
+    pub(super) fn remove_file(root: &Path, relative: &Path) -> Result<(), SecurePathError> {
+        let (pins, parent, name) = parents(root, relative)?;
+        let source = pins
+            .last()
+            .unwrap()
+            .directory()
+            .open_named_child(&name)
+            .map_err(error)?;
+        if source.metadata().kind != NodeKind::RegularFile || source.metadata().link_count != 1 {
+            return Err(SecurePathError::Unsafe);
+        }
+        drop(source);
+        MutationRoot::open(&parent)
+            .map_err(error)?
+            .directory()
+            .remove_child(&name)
+            .map_err(error)
+    }
     fn rename_impl(
         root: &Path,
         from: &Path,
@@ -323,6 +391,29 @@ mod platform {
     pub(super) fn rename_entry(root: &Path, from: &Path, to: &Path) -> Result<(), SecurePathError> {
         rename_impl(root, from, to, false)
     }
+    pub(super) fn rename_file_replace(
+        root: &Path,
+        from: &Path,
+        to: &Path,
+    ) -> Result<(), SecurePathError> {
+        let (source_pins, parent, source_name) = parents(root, from)?;
+        let target_name = checked_relative_names(to)?.last().unwrap().clone();
+        let source = source_pins
+            .last()
+            .unwrap()
+            .directory()
+            .open_named_child(&source_name)
+            .map_err(error)?;
+        if source.metadata().kind != NodeKind::RegularFile || source.metadata().link_count != 1 {
+            return Err(SecurePathError::Unsafe);
+        }
+        drop(source);
+        MutationRoot::open(&parent)
+            .map_err(error)?
+            .directory()
+            .replace_child(&source_name, &target_name)
+            .map_err(error)
+    }
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -331,10 +422,16 @@ mod platform {
     pub(super) fn remove(_: &Path, _: &Path) -> Result<(), SecurePathError> {
         Err(SecurePathError::Unsupported)
     }
+    pub(super) fn remove_file(_: &Path, _: &Path) -> Result<(), SecurePathError> {
+        Err(SecurePathError::Unsupported)
+    }
     pub(super) fn rename(_: &Path, _: &Path, _: &Path) -> Result<(), SecurePathError> {
         Err(SecurePathError::Unsupported)
     }
     pub(super) fn rename_entry(_: &Path, _: &Path, _: &Path) -> Result<(), SecurePathError> {
+        Err(SecurePathError::Unsupported)
+    }
+    pub(super) fn rename_file_replace(_: &Path, _: &Path, _: &Path) -> Result<(), SecurePathError> {
         Err(SecurePathError::Unsupported)
     }
 }
@@ -375,6 +472,49 @@ mod tests {
         );
         fs::write(dir.path().join("file"), b"file").unwrap();
         assert!(remove_owned_directory(&dir.path().join("file")).is_err());
+    }
+
+    #[test]
+    fn file_cleanup_removes_only_regular_files() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("partial"), b"partial").unwrap();
+        remove_owned_file(dir.path(), Path::new("partial")).unwrap();
+        assert!(!dir.path().join("partial").exists());
+        fs::create_dir(dir.path().join("directory")).unwrap();
+        assert!(remove_owned_file(dir.path(), Path::new("directory")).is_err());
+        assert!(dir.path().join("directory").is_dir());
+        fs::write(dir.path().join("victim"), b"victim").unwrap();
+        fs::hard_link(dir.path().join("victim"), dir.path().join("linked")).unwrap();
+        assert!(remove_owned_file(dir.path(), Path::new("linked")).is_err());
+        assert_eq!(fs::read(dir.path().join("victim")).unwrap(), b"victim");
+        assert!(dir.path().join("linked").exists());
+    }
+
+    #[test]
+    fn file_replacement_requires_one_parent_and_a_regular_source() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("from"), b"new").unwrap();
+        fs::write(dir.path().join("to"), b"old").unwrap();
+        rename_owned_file_replace(dir.path(), Path::new("from"), Path::new("to")).unwrap();
+        assert!(!dir.path().join("from").exists());
+        assert_eq!(fs::read(dir.path().join("to")).unwrap(), b"new");
+
+        fs::create_dir(dir.path().join("nested")).unwrap();
+        fs::write(dir.path().join("nested/from"), b"nested").unwrap();
+        assert!(
+            rename_owned_file_replace(dir.path(), Path::new("nested/from"), Path::new("to"))
+                .is_err()
+        );
+        fs::create_dir(dir.path().join("directory")).unwrap();
+        assert!(
+            rename_owned_file_replace(dir.path(), Path::new("directory"), Path::new("to")).is_err()
+        );
+        fs::write(dir.path().join("victim"), b"victim").unwrap();
+        fs::hard_link(dir.path().join("victim"), dir.path().join("linked")).unwrap();
+        assert!(
+            rename_owned_file_replace(dir.path(), Path::new("linked"), Path::new("to")).is_err()
+        );
+        assert_eq!(fs::read(dir.path().join("to")).unwrap(), b"new");
     }
 
     #[test]

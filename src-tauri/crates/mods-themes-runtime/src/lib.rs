@@ -76,6 +76,16 @@ fn secure_copy_at(path: &Path, error: deltamod_tools_runtime::SecurePathError) -
     }
 }
 
+fn secure_replace_at(path: &Path, error: deltamod_tools_runtime::SecurePathError) -> RuntimeError {
+    match error {
+        deltamod_tools_runtime::SecurePathError::Io(source) => io_at(path, source),
+        deltamod_tools_runtime::SecurePathError::Unsupported => {
+            RuntimeError::Archive("atomic archive replacement is unsupported".into())
+        }
+        _ => RuntimeError::UnsafePath(path.to_path_buf()),
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum EventIntent {
@@ -490,6 +500,10 @@ impl ModService {
             file_name.to_string_lossy(),
             std::process::id()
         ));
+        let temp_name = temp
+            .file_name()
+            .ok_or_else(|| RuntimeError::Invalid("archive copy has no name".into()))?
+            .to_os_string();
         let mut output = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -504,12 +518,20 @@ impl ModService {
         .map_err(|e| secure_copy_at(&source, e));
         drop(output);
         if let Err(error) = copy_result {
-            let _ = fs::remove_file(&temp);
+            let _ = deltamod_tools_runtime::remove_owned_file(&staging, Path::new(&temp_name));
             return Err(error);
         }
-        if let Err(error) = fs::rename(&temp, &destination) {
-            let _ = fs::remove_file(&temp);
-            return Err(io_at(&destination, error));
+        let destination_name = destination
+            .file_name()
+            .ok_or_else(|| RuntimeError::Invalid("archive destination has no name".into()))?
+            .to_os_string();
+        if let Err(error) = deltamod_tools_runtime::rename_owned_file_replace(
+            &staging,
+            Path::new(&temp_name),
+            Path::new(&destination_name),
+        ) {
+            let _ = deltamod_tools_runtime::remove_owned_file(&staging, Path::new(&temp_name));
+            return Err(secure_replace_at(&destination, error));
         }
         #[cfg(not(windows))]
         fs::File::open(&staging)
