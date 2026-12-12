@@ -507,10 +507,7 @@ pub fn load_journal(path: &Path) -> Result<Option<Journal>, TransactionError> {
         if !object_exists(&backup)? {
             return Ok(None);
         }
-        let metadata = fs::symlink_metadata(&backup)?;
-        if !metadata.is_file() || metadata.file_type().is_symlink() {
-            return Err(TransactionError::Invalid);
-        }
+        journal_path_snapshot(&backup)?;
         fs::rename(&backup, path)?;
         sync_parent(path)?;
     }
@@ -729,6 +726,8 @@ pub fn restore(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
 
     #[test]
     fn remove_operations_omit_backup_and_legacy_null_is_accepted() {
@@ -1192,6 +1191,32 @@ mod tests {
         fs::hard_link(&shared, &journal_path).unwrap();
         let error = load_journal(&journal_path).unwrap_err();
         assert!(matches!(error, TransactionError::Invalid));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hardlinked_backup_journal_is_invalid_not_promoted() {
+        let root = tempfile::tempdir().unwrap();
+        let journal_path = root.path().join(".deltamod-community-patch-journal.json");
+        let backup = journal_backup_path(&journal_path);
+        let journal = Journal {
+            schema_version: 1,
+            transaction_id: "1-1".into(),
+            state: "patching".into(),
+            started_at: None,
+            completed_at: None,
+            operations: Vec::new(),
+        };
+        write_journal(&journal_path, &journal).unwrap();
+
+        let shared = root.path().join("shared-journal.json");
+        fs::rename(&journal_path, &shared).unwrap();
+        fs::hard_link(&shared, &backup).unwrap();
+        let error = load_journal(&journal_path).unwrap_err();
+        assert!(matches!(error, TransactionError::Invalid));
+        assert!(!journal_path.exists());
+        assert_eq!(fs::metadata(&backup).unwrap().nlink(), 2);
+        assert!(shared.exists());
     }
 
     #[cfg(unix)]
