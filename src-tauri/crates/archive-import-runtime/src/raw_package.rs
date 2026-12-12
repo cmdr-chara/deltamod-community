@@ -5,6 +5,7 @@
 //! `modding.xml` so the packet looks like any other Deltamod mod.
 
 use crate::ImportError;
+use deltamod_tools_runtime::read_relative_regular_file;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -80,9 +81,10 @@ pub fn inspect(root: &Path) -> Result<Option<RawPackage>, ImportError> {
         } else if extension == Some(MUSIC_EXTENSION) {
             music.push(relative.clone());
         } else if extension == Some("txt") || file_name.starts_with("readme") {
-            let path = root.join(relative);
-            if fs::metadata(&path)?.len() <= MAX_README_BYTES {
-                if let Ok(text) = fs::read_to_string(path) {
+            if let Ok(bytes) =
+                read_relative_regular_file(root, Path::new(relative), MAX_README_BYTES)
+            {
+                if let Ok(text) = String::from_utf8(bytes) {
                     readme_text.push_str(&text.to_ascii_lowercase());
                     readme_text.push('\n');
                 }
@@ -358,5 +360,20 @@ mod tests {
             };
             assert!(write_manifest(root.path(), &package, &plan, 1024).is_err());
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hardlinked_readme_is_not_followed_for_chapter_inference() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        fs::write(root.join("patch.xdelta"), b"patch").unwrap();
+        let shared = root.join("shared-readme");
+        fs::write(&shared, "put the data.win in the chapter3_windows folder").unwrap();
+        fs::hard_link(&shared, root.join("README.txt")).unwrap();
+
+        let package = inspect(root).unwrap().unwrap();
+        assert_eq!(package.chapter_from_readme, None);
+        assert_eq!(package.suggested_chapter(&package.patches[0]), None);
     }
 }
