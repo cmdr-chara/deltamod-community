@@ -241,6 +241,36 @@ describe('profile inspection and import', () => {
         expect(fs.existsSync(path.join(destination, 'customThemes', 'data', 'custom.theme.json'))).toBe(false);
     });
 
+    it('detects a credential mutation before reading it', async () => {
+        const appData = makeDirectory('deltamod-credential-race');
+        const source = createOfficialProfile(appData);
+        const destination = path.join(appData, 'Deltamod Community');
+        const credential = path.join(source, 'deltamod_system-unique', 'bananapwd');
+        fs.writeFileSync(credential, 'original credential');
+        const originalOpen = fs.promises.open;
+        let triggered = false;
+        let opens = 0;
+        fs.promises.open = async (target, ...args) => {
+            if (path.resolve(String(target)) === credential) {
+                opens += 1;
+                if (!triggered && opens === 2) {
+                    triggered = true;
+                    fs.writeFileSync(credential, 'changed credential with a different size');
+                }
+            }
+            return originalOpen.call(fs.promises, target, ...args);
+        };
+
+        try {
+            await expect(importProfile({ sourceRoot: source, destinationRoot: destination }))
+                .rejects.toMatchObject({ code: 'UNSAFE_PROFILE_ENTRY' });
+        } finally {
+            fs.promises.open = originalOpen;
+        }
+        expect(triggered).toBe(true);
+        expect(fs.existsSync(path.join(destination, 'deltamod_system-unique', 'bananapwd'))).toBe(false);
+    });
+
     it('fails closed instead of overwriting a racing renamed mod file', async () => {
         const appData = makeDirectory('deltamod-copy-race');
         const source = createOfficialProfile(appData);

@@ -12,6 +12,7 @@ const { availableBytesFor } = require('./storage/StagedCopy');
 const MIGRATION_SCHEMA_VERSION = 1;
 const MANIFEST_FILE = 'community-import-manifest.json';
 const JOURNAL_DIRECTORY = '.migration-transactions';
+const MAX_CREDENTIAL_BYTES = 64 * 1024;
 const PROFILE_ADAPTERS = Object.freeze([
     {
         id: 'official-1.7',
@@ -231,6 +232,57 @@ function copySourceStatsChanged(before, after) {
         || before.nlink !== after.nlink
         || before.size !== after.size
         || before.mtimeMs !== after.mtimeMs;
+}
+
+async function readRegularFileVerified(filePath, maxBytes, signal) {
+    const pathBefore = await fs.promises.lstat(filePath, { bigint: true });
+    validateCopySourceStats(pathBefore, filePath);
+    const input = await fs.promises.open(filePath, 'r');
+    try {
+        const openedBefore = await input.stat({ bigint: true });
+        validateCopySourceStats(openedBefore, filePath);
+        if (copySourceStatsChanged(pathBefore, openedBefore)) {
+            throw new ProfileMigrationError(
+                'UNSAFE_PROFILE_ENTRY',
+                `The source profile entry changed before it could be read: ${filePath}`,
+                { source: filePath }
+            );
+        }
+
+        const buffer = Buffer.allocUnsafe(1024 * 1024);
+        const chunks = [];
+        let position = 0;
+        for (;;) {
+            checkCancelled(signal);
+            const { bytesRead } = await input.read(buffer, 0, buffer.length, position);
+            if (bytesRead === 0) break;
+            position += bytesRead;
+            if (position > maxBytes) {
+                throw new ProfileMigrationError(
+                    'UNSAFE_PROFILE_ENTRY',
+                    `The source credential exceeds the supported size limit: ${filePath}`,
+                    { source: filePath }
+                );
+            }
+            chunks.push(Buffer.from(buffer.subarray(0, bytesRead)));
+        }
+
+        const openedAfter = await input.stat({ bigint: true });
+        const pathAfter = await fs.promises.lstat(filePath, { bigint: true });
+        validateCopySourceStats(openedAfter, filePath);
+        validateCopySourceStats(pathAfter, filePath);
+        if (copySourceStatsChanged(openedBefore, openedAfter)
+            || copySourceStatsChanged(openedAfter, pathAfter)) {
+            throw new ProfileMigrationError(
+                'UNSAFE_PROFILE_ENTRY',
+                `The source profile entry changed while it was being read: ${filePath}`,
+                { source: filePath }
+            );
+        }
+        return Buffer.concat(chunks, position);
+    } finally {
+        await input.close().catch(() => {});
+    }
 }
 
 async function copyFileExclusiveVerified(source, destination, signal) {
@@ -522,7 +574,7 @@ async function mergeDirectory(source, destination, context, relativeBase = '') {
                 context.loginRequired = true;
                 continue;
             }
-            const migrated = await context.migrateCredential(await fs.promises.readFile(sourcePath));
+            const migrated = await context.migrateCredential(await readRegularFileVerified(sourcePath, MAX_CREDENTIAL_BYTES, context.signal));
             if (!migrated) {
                 context.loginRequired = true;
                 continue;
