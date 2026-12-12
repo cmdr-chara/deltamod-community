@@ -2131,3 +2131,139 @@ fn required_file_checks_use_the_same_native_mapping_as_patch_publication() {
     };
     assert!(unsafe_definition.map_patch_target("data.win").is_err());
 }
+
+#[test]
+fn tool_output_prefixed_log_matches_node_chunk_format() {
+    let output = ToolOutput {
+        chunks: vec![
+            (false, "first stdout".into()),
+            (true, "first stderr".into()),
+            (false, "second stdout".into()),
+        ],
+    };
+    assert_eq!(
+        output.prefixed_log("[G3MTOOL] ", "[G3MTOOL/STDERR] "),
+        "[G3MTOOL] first stdout\n[G3MTOOL/STDERR] first stderr\n[G3MTOOL] second stdout\n"
+    );
+    assert_eq!(output.combined(), "first stdoutfirst stderrsecond stdout");
+    assert!(ToolOutput { chunks: vec![] }
+        .prefixed_log("[G3MTOOL] ", "[G3MTOOL/STDERR] ")
+        .is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn legacy_g3m_log_is_stream_ordered_with_node_prefixes() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let root = tempfile::tempdir().unwrap();
+    let game = root.path().join("game");
+    let mods = root.path().join("mods");
+    let packet = mods.join("one");
+    let tools = root.path().join("tools");
+    let tool_dir = tools.join("g3mtool/linux-x64");
+    fs::create_dir_all(&game).unwrap();
+    fs::create_dir_all(&packet).unwrap();
+    fs::create_dir_all(&tool_dir).unwrap();
+    fs::write(game.join("data.win"), b"original").unwrap();
+    fs::write(packet.join("patch.xdelta"), b"patch").unwrap();
+    fs::write(packet.join("__deltaID.json"), r#"{"uniqueId":"id"}"#).unwrap();
+    fs::write(
+        packet.join("meta.toml"),
+        "[metadata]
+name='Test'
+",
+    )
+    .unwrap();
+    fs::write(
+        packet.join("modding.xml"),
+        r#"<root><patch type="xdelta" patch="patch.xdelta" to="data.win"/></root>"#,
+    )
+    .unwrap();
+    let tool = tool_dir.join("G3MTool");
+    let fake_source = root.path().join("fake-g3m-log.rs");
+    fs::write(
+        &fake_source,
+        r#"use std::{env, fs, io::{self, Write as _}, thread, time::Duration};
+fn main() {
+    thread::sleep(Duration::from_millis(200));
+    io::stdout().write_all(b"g3m-out-one\n").unwrap();
+    io::stdout().flush().unwrap();
+    thread::sleep(Duration::from_millis(150));
+    io::stderr().write_all(b"g3m-err-one\n").unwrap();
+    io::stderr().flush().unwrap();
+    thread::sleep(Duration::from_millis(150));
+    io::stdout().write_all(b"g3m-out-two\n").unwrap();
+    io::stdout().flush().unwrap();
+    let args = env::args().skip(1).collect::<Vec<_>>();
+    fs::write(args.last().unwrap(), b"patched").unwrap();
+}
+"#,
+    )
+    .unwrap();
+    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let compilation = std::process::Command::new(rustc)
+        .arg(&fake_source)
+        .arg("-o")
+        .arg(&tool)
+        .output()
+        .unwrap();
+    assert!(
+        compilation.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compilation.stderr)
+    );
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let runtime = Runtime {
+        game_root: game.clone(),
+        mod_root: mods,
+        tools_root: tools,
+        hash_cache_path: root.path().join("hash.json"),
+        reference_root: None,
+        platform: PatchPlatform::Linux,
+        platform_name: "linux".into(),
+        arch: "x64".into(),
+        definition: PlatformDefinition {
+            data_files: vec!["data.win".into()],
+            patch_layout: "windows-root".into(),
+            content_root: None,
+        },
+    };
+    let events = std::cell::RefCell::new(Vec::new());
+    let result = runtime
+        .patch(
+            &["id".into()],
+            "patch-g3m-log",
+            |progress| events.borrow_mut().push(progress),
+            || false,
+        )
+        .unwrap();
+
+    assert!(result.patched, "patch must succeed: {result:?}");
+    let log = result.full_log;
+    let out_pos = log.find("[G3MTOOL] g3m-out-one");
+    let err_pos = log.find("[G3MTOOL/STDERR] g3m-err-one");
+    let out_two_pos = log.find("g3m-out-two");
+    assert!(
+        out_pos.is_some() && err_pos.is_some() && out_two_pos.is_some(),
+        "full_log must carry prefixed stdout/stderr chunks: {log:?}"
+    );
+    assert!(
+        out_pos.unwrap() < err_pos.unwrap() && err_pos.unwrap() < out_two_pos.unwrap(),
+        "chunks must appear in emission order: {log:?}"
+    );
+    let event_logs: Vec<String> = events
+        .borrow()
+        .iter()
+        .filter_map(|progress| progress.log.clone())
+        .collect();
+    assert!(
+        event_logs
+            .iter()
+            .any(|entry| entry.starts_with("[G3MTOOL] ")
+                && entry.contains("g3m-out-one")
+                && entry.contains("g3m-err-one")),
+        "one progress event must carry the combined tool output: {event_logs:?}"
+    );
+}

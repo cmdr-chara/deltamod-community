@@ -61,7 +61,7 @@ struct PrivateG3mOutput {
     path: PathBuf,
     size: u64,
     sha256: String,
-    log: String,
+    log: ToolOutput,
 }
 
 fn g3m_data_extension(target: &Path) -> &'static str {
@@ -371,15 +371,19 @@ impl Runtime {
                 &undertale_mod_cli(tool, &input, &output, &staged),
                 cancelled,
             )?;
-            append_bounded_log(&mut full_log, &tool_log);
-            if !tool_log.is_empty() {
+            append_bounded_log(
+                &mut full_log,
+                &tool_log.prefixed_log("[UTMT] ", "[UTMT/STDERR] "),
+            );
+            let combined_log = tool_log.combined();
+            if !combined_log.is_empty() {
                 emit(progress_event(
                     operation_id,
                     "scripts",
                     index,
                     total,
                     Some(target.clone()),
-                    Some(format!("[UTMT] {tool_log}")),
+                    Some(format!("[UTMT] {combined_log}")),
                 ));
             }
             inspect_regular_file_size(&output, MAX_STAGED_ARTIFACT_BYTES)
@@ -467,8 +471,13 @@ impl Runtime {
                 Some(&produced.sha256),
             )?;
             let output = produced.log;
-            let event_output = (!output.is_empty()).then(|| format!("[G3MTOOL] {output}"));
-            append_bounded_log(&mut full_log, &output);
+            let combined_log = output.combined();
+            let event_output =
+                (!combined_log.is_empty()).then(|| format!("[G3MTOOL] {combined_log}"));
+            append_bounded_log(
+                &mut full_log,
+                &output.prefixed_log("[G3MTOOL] ", "[G3MTOOL/STDERR] "),
+            );
             completed += 1;
             emit(progress_event(
                 operation_id,

@@ -1,8 +1,9 @@
 use super::validation::{is_g3m, target_key};
 use super::*;
+use crate::ToolOutput;
 use deltamod_tools_runtime::{
-    g3m_apply, g3m_merge, run_bounded_with_cancel_probe, RuntimeError as ToolRuntimeError,
-    DEFAULT_TIMEOUT, MAX_OUTPUT_BYTES,
+    g3m_apply, g3m_merge, run_bounded_streaming_with_cancel_probe, OutputStream,
+    RuntimeError as ToolRuntimeError, DEFAULT_TIMEOUT, MAX_OUTPUT_BYTES,
 };
 
 /// Groups merge patches by target, keeping selection order (low to high priority).
@@ -30,9 +31,14 @@ pub(super) fn g3m_groups(plan: &PatchPlan, platform: PatchPlatform) -> Vec<(Stri
 pub(super) struct ProducedFile {
     _scratch: tempfile::TempDir,
     path: PathBuf,
+    output: ToolOutput,
 }
 
 impl ProducedFile {
+    pub(super) fn output(&self) -> &ToolOutput {
+        &self.output
+    }
+
     pub(super) fn copy_verified_to(
         &self,
         destination: &Path,
@@ -110,29 +116,38 @@ pub(super) fn run_g3m_group(
         [single] => g3m_apply(tool, scratch.path(), &base_copy, single, &produced),
         many => g3m_merge(tool, scratch.path(), &base_copy, many, &produced),
     };
-    let output = run_bounded_with_cancel_probe(&spec, DEFAULT_TIMEOUT, MAX_OUTPUT_BYTES, cancelled)
-        .map_err(|error| match error {
-            ToolRuntimeError::Cancelled { .. } => {
-                StagingError::new(StagingErrorCode::Cancelled, None)
-            }
-            ToolRuntimeError::Timeout { .. } => {
-                StagingError::new(StagingErrorCode::ToolTimeout, Some(PatchMechanism::G3m))
-            }
-            _ => StagingError::new(StagingErrorCode::ToolFailed, Some(PatchMechanism::G3m)),
-        })?;
-    if output.timed_out {
-        return Err(StagingError::new(
-            StagingErrorCode::ToolTimeout,
-            Some(PatchMechanism::G3m),
-        ));
-    }
-    if !output.status.success() {
+    let captured = run_bounded_streaming_with_cancel_probe(
+        &spec,
+        DEFAULT_TIMEOUT,
+        MAX_OUTPUT_BYTES,
+        cancelled,
+    )
+    .map_err(|error| match error {
+        ToolRuntimeError::Cancelled { .. } => StagingError::new(StagingErrorCode::Cancelled, None),
+        ToolRuntimeError::Timeout { .. } => {
+            StagingError::new(StagingErrorCode::ToolTimeout, Some(PatchMechanism::G3m))
+        }
+        _ => StagingError::new(StagingErrorCode::ToolFailed, Some(PatchMechanism::G3m)),
+    })?;
+    if !captured.status.success() {
         return Err(StagingError::for_target(
             StagingErrorCode::ToolFailed,
             PatchMechanism::G3m,
             &original,
         ));
     }
+    let output = ToolOutput {
+        chunks: captured
+            .chunks
+            .iter()
+            .map(|chunk| {
+                (
+                    chunk.stream == OutputStream::Stderr,
+                    String::from_utf8_lossy(&chunk.bytes).into_owned(),
+                )
+            })
+            .collect(),
+    };
     match fs::symlink_metadata(&produced) {
         Ok(metadata) if metadata.is_file() => {}
         _ => {
@@ -145,6 +160,7 @@ pub(super) fn run_g3m_group(
     Ok(ProducedFile {
         _scratch: scratch,
         path: produced,
+        output,
     })
 }
 
@@ -174,6 +190,7 @@ mod tests {
         let produced = ProducedFile {
             _scratch: scratch,
             path: produced_path,
+            output: ToolOutput { chunks: vec![] },
         };
         let workspace = tempfile::tempdir().unwrap();
         let collision = workspace.path().join("artifact");

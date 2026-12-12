@@ -598,6 +598,8 @@ pub(super) fn stage_patch_outputs(
             output_identity: built.identity().clone(),
             target_precondition,
         });
+        let combined_log = produced.output().combined();
+        let event_output = (!combined_log.is_empty()).then(|| format!("[G3MTOOL] {combined_log}"));
         completed += 1;
         emit(progress_event(
             operation_id,
@@ -605,7 +607,7 @@ pub(super) fn stage_patch_outputs(
             completed,
             plan.operation_count,
             Some(target),
-            None,
+            event_output,
         ));
     }
 

@@ -36,8 +36,8 @@ use deltamod_product_contracts::{
 use deltamod_tools_runtime::{
     copy_relative_regular_file_verified, g3m_apply, g3m_merge, inspect_regular_file,
     inspect_regular_file_size, inspect_relative_regular_file, read_relative_regular_file,
-    run_bounded_with_cancel_probe, undertale_mod_cli, RuntimeError as ToolRuntimeError, ToolKind,
-    ToolPath, DEFAULT_TIMEOUT, MAX_OUTPUT_BYTES,
+    run_bounded_streaming_with_cancel_probe, undertale_mod_cli, OutputStream,
+    RuntimeError as ToolRuntimeError, ToolKind, ToolPath, DEFAULT_TIMEOUT, MAX_OUTPUT_BYTES,
 };
 use deltamod_updater_launch_runtime::{GameRuntime, LaunchDisposition};
 use serde::{Deserialize, Serialize};
@@ -459,26 +459,67 @@ fn backup_target(
     )
     .map_err(|e| Error::Transaction(e.to_string()))
 }
+/// Tool output captured as stream-tagged chunks in approximate emission
+/// order, mirroring how the Node compatibility runtime interleaves piped
+/// stdout/stderr 'data' events. Cross-stream ordering is best-effort because
+/// reader scheduling decides which pipe is drained first; per-stream content
+/// and order are exact.
+pub(crate) struct ToolOutput {
+    pub(crate) chunks: Vec<(bool, String)>,
+}
+
+impl ToolOutput {
+    pub(crate) fn combined(&self) -> String {
+        self.chunks.iter().map(|(_, text)| text.as_str()).collect()
+    }
+
+    /// One `prefix + chunk + '\n'` entry per chunk in capture order, matching
+    /// the per-chunk log entries the Node runtime appends to its patch log.
+    pub(crate) fn prefixed_log(&self, stdout_prefix: &str, stderr_prefix: &str) -> String {
+        let mut log = String::new();
+        for (stderr, text) in &self.chunks {
+            log.push_str(if *stderr {
+                stderr_prefix
+            } else {
+                stdout_prefix
+            });
+            log.push_str(text);
+            log.push('\n');
+        }
+        log
+    }
+}
+
 fn run_tool(
     spec: &deltamod_tools_runtime::CommandSpec,
     cancelled: &impl Fn() -> bool,
-) -> Result<String, Error> {
-    let output = run_bounded_with_cancel_probe(spec, DEFAULT_TIMEOUT, MAX_OUTPUT_BYTES, cancelled)
-        .map_err(|error| match error {
-            ToolRuntimeError::Cancelled { .. } => Error::Cancelled,
-            other => Error::Tool(other.to_string()),
-        })?;
-    let combined = format!("{}{}", output.stdout, output.stderr);
-    if output.timed_out {
-        return Err(Error::Tool("tool timed out".into()));
-    }
-    if !output.status.success() {
+) -> Result<ToolOutput, Error> {
+    let output =
+        run_bounded_streaming_with_cancel_probe(spec, DEFAULT_TIMEOUT, MAX_OUTPUT_BYTES, cancelled)
+            .map_err(|error| match error {
+                ToolRuntimeError::Cancelled { .. } => Error::Cancelled,
+                other => Error::Tool(other.to_string()),
+            })?;
+    let status = output.status;
+    let output = ToolOutput {
+        chunks: output
+            .chunks
+            .iter()
+            .map(|chunk| {
+                (
+                    chunk.stream == OutputStream::Stderr,
+                    String::from_utf8_lossy(&chunk.bytes).into_owned(),
+                )
+            })
+            .collect(),
+    };
+    if !status.success() {
         return Err(Error::Tool(format!(
-            "tool exited with {}: {combined}",
-            output.status
+            "tool exited with {status}: {}",
+            output.combined()
         )));
     }
-    Ok(combined)
+    Ok(output)
 }
 fn verify_approved_source(patch: &Patch) -> Result<(), Error> {
     let relative = checked_relative(&patch.candidate.patch).map_err(|_| Error::InvalidTarget)?;
