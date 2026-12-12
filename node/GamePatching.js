@@ -585,8 +585,12 @@ function copyPatchFileExclusive(source, target, description, expectedHash = null
         if (input !== null) {
             try { fs.closeSync(input); } catch {}
         }
-        if (created || error?.code === 'EEXIST') {
+        if (created) {
             try { fs.rmSync(target, { force: true }); } catch {}
+        } else if (error?.code === 'EEXIST') {
+            try {
+                if (fs.lstatSync(target).isSymbolicLink()) fs.rmSync(target, { force: true });
+            } catch {}
         }
         throw error;
     }
