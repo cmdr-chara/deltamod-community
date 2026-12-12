@@ -6,6 +6,10 @@ const path = require('path');
 const { spawn } = require('child_process');
 const { emptyCache, saveHashCache } = require('../storage/GameHashCache');
 
+const MAX_LINE_BYTES = 1024 * 1024;
+const MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
+const MAX_STDERR_BYTES = 1024 * 1024;
+
 function protocolError(message) {
     const error = new Error(`Invalid native hash worker output: ${message}`);
     error.code = 'HASH_CACHE_FAILED';
@@ -69,6 +73,8 @@ function runNativeHashWorker(workerData, onMessage) {
         const cache = emptyCache();
         let stdout = '';
         let stderr = '';
+        let outputBytes = 0;
+        let stderrBytes = 0;
         let doneMessage = null;
         let expectedTotal = null;
         let protocolFailure = null;
@@ -77,11 +83,20 @@ function runNativeHashWorker(workerData, onMessage) {
         child.stdout.setEncoding('utf8');
         child.stdout.on('data', chunk => {
             if (protocolFailure) return;
+            outputBytes += Buffer.byteLength(chunk);
+            if (outputBytes > MAX_OUTPUT_BYTES) {
+                protocolFailure = protocolError('output exceeds size limit');
+                child.kill();
+                reject(protocolFailure);
+                return;
+            }
             stdout += chunk;
             const lines = stdout.split('\n');
             stdout = lines.pop();
             try {
-                if (stdout.length > 1024 * 1024) throw protocolError('line exceeds size limit');
+                if (stdout.length > MAX_LINE_BYTES || lines.some(line => line.length > MAX_LINE_BYTES)) {
+                    throw protocolError('line exceeds size limit');
+                }
                 for (const line of lines) {
                     if (!line.trim()) continue;
                     const event = JSON.parse(line);
@@ -114,7 +129,18 @@ function runNativeHashWorker(workerData, onMessage) {
             }
         });
         child.stderr.setEncoding('utf8');
-        child.stderr.on('data', chunk => { stderr += chunk; });
+        child.stderr.on('data', chunk => {
+            if (protocolFailure) return;
+            const chunkBytes = Buffer.byteLength(chunk);
+            const remaining = Math.max(0, MAX_STDERR_BYTES - stderrBytes);
+            stderr += chunk.slice(0, remaining);
+            stderrBytes += chunkBytes;
+            if (stderrBytes > MAX_STDERR_BYTES) {
+                protocolFailure = protocolError('stderr exceeds size limit');
+                child.kill();
+                reject(protocolFailure);
+            }
+        });
         child.on('error', reject);
         child.on('close', code => {
             if (protocolFailure) return;
