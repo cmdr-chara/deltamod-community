@@ -1155,3 +1155,64 @@ fn finder_metadata_is_not_a_bypass_for_path_validation_or_ambiguous_roots() {
         assert_eq!(fs::read_dir(packets.path()).unwrap().count(), 0);
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn linked_or_shared_manifests_are_not_read_during_import_normalization() {
+    use std::os::unix::fs::symlink;
+
+    let valid = br#"[metadata]
+packageID='linked.safe'
+game='toby.deltarune'
+version='1'
+"#;
+    let root = tempfile::tempdir().unwrap();
+    let foreign = root.path().join("foreign.toml");
+    fs::write(&foreign, valid).unwrap();
+    symlink(&foreign, root.path().join("meta.toml")).unwrap();
+
+    assert!(matches!(
+        crate::manifest::read_manifest(root.path(), 1024 * 1024),
+        Err(ImportError::Manifest("meta.toml could not be read safely"))
+    ));
+    assert!(matches!(
+        crate::manifest::normalize_legacy_manifest(root.path(), 1024 * 1024),
+        Err(ImportError::Manifest("meta.toml could not be read safely"))
+    ));
+    assert_eq!(fs::read(&foreign).unwrap(), valid);
+
+    fs::remove_file(root.path().join("meta.toml")).unwrap();
+    fs::hard_link(&foreign, root.path().join("meta.toml")).unwrap();
+    assert!(matches!(
+        crate::manifest::read_manifest(root.path(), 1024 * 1024),
+        Err(ImportError::Manifest("meta.toml could not be read safely"))
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn linked_legacy_manifest_is_not_read_for_conversion_or_lookup() {
+    use std::os::unix::fs::symlink;
+
+    let valid =
+        br#"{"metadata":{"packageID":"legacy.linked","game":"toby.deltarune","version":"1"}}"#;
+    let root = tempfile::tempdir().unwrap();
+    let foreign = root.path().join("foreign.json");
+    fs::write(&foreign, valid).unwrap();
+    symlink(&foreign, root.path().join("meta.json")).unwrap();
+
+    assert!(matches!(
+        crate::manifest::read_manifest(root.path(), 1024 * 1024),
+        Err(ImportError::Manifest(
+            "legacy meta.json could not be read safely"
+        ))
+    ));
+    assert!(matches!(
+        crate::manifest::normalize_legacy_manifest(root.path(), 1024 * 1024),
+        Err(ImportError::Manifest(
+            "legacy meta.json could not be read safely"
+        ))
+    ));
+    assert_eq!(fs::read(&foreign).unwrap(), valid);
+    assert!(!root.path().join("meta.toml").exists());
+}

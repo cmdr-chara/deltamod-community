@@ -1,7 +1,31 @@
 use super::{ImportError, Manifest};
+use deltamod_tools_runtime::{read_relative_regular_file, SecurePathError};
 use std::fs;
 use std::io::Write;
 use std::path::Path;
+
+fn is_not_found(error: &SecurePathError) -> bool {
+    matches!(
+        error,
+        SecurePathError::Io(error) if error.kind() == std::io::ErrorKind::NotFound
+    )
+}
+
+pub(super) fn read_optional_manifest_file(
+    root: &Path,
+    name: &str,
+    max_bytes: u64,
+    unsafe_message: &'static str,
+    size_message: &'static str,
+) -> Result<Option<Vec<u8>>, ImportError> {
+    match read_relative_regular_file(root, Path::new(name), max_bytes) {
+        Ok(bytes) if bytes.is_empty() => Err(ImportError::Manifest(size_message)),
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if is_not_found(&error) => Ok(None),
+        Err(SecurePathError::TooLarge) => Err(ImportError::Manifest(size_message)),
+        Err(_) => Err(ImportError::Manifest(unsafe_message)),
+    }
+}
 
 pub(crate) fn json_to_toml(value: serde_json::Value) -> Result<toml::Value, ImportError> {
     match value {
@@ -39,37 +63,49 @@ pub(crate) fn json_to_toml(value: serde_json::Value) -> Result<toml::Value, Impo
 }
 
 pub(super) fn normalize_legacy_manifest(root: &Path, max_bytes: u64) -> Result<(), ImportError> {
-    let json_path = root.join("meta.json");
-    let wrapper_path = root.join("_deltamodInfo.json");
     let icon_path = root.join("icon.png");
     let wrapper_icon_path = root.join("_icon.png");
     let toml_path = root.join("meta.toml");
     // A canonical TOML manifest is authoritative. Leave any legacy JSON in
     // place so a package cannot accidentally have its identity replaced by a
     // stale sidecar.
-    if toml_path.exists() {
+    let canonical_manifest = read_optional_manifest_file(
+        root,
+        "meta.toml",
+        max_bytes,
+        "meta.toml could not be read safely",
+        "meta.toml has an invalid size",
+    )?;
+    if canonical_manifest.is_some() {
         if !icon_path.exists() && wrapper_icon_path.exists() {
             fs::rename(wrapper_icon_path, icon_path)?;
         }
         return Ok(());
     }
-    let source_path = if json_path.exists() {
-        json_path.clone()
-    } else if wrapper_path.exists() {
-        wrapper_path
+    let legacy_json = read_optional_manifest_file(
+        root,
+        "meta.json",
+        max_bytes,
+        "legacy meta.json could not be read safely",
+        "legacy meta.json has an invalid size",
+    )?;
+    let (source_name, bytes) = if let Some(bytes) = legacy_json {
+        ("meta.json", bytes)
+    } else if let Some(bytes) = read_optional_manifest_file(
+        root,
+        "_deltamodInfo.json",
+        max_bytes,
+        "legacy meta.json could not be read safely",
+        "legacy meta.json has an invalid size",
+    )? {
+        ("_deltamodInfo.json", bytes)
     } else {
         return Ok(());
     };
-    let metadata = fs::metadata(&source_path)
-        .map_err(|_| ImportError::Manifest("legacy meta.json is missing"))?;
-    if !metadata.is_file() || metadata.len() == 0 || metadata.len() > max_bytes {
-        return Err(ImportError::Manifest(
-            "legacy meta.json has an invalid size",
-        ));
-    }
-    let text = fs::read_to_string(&source_path)
+    let source_path = root.join(source_name);
+    let text = std::str::from_utf8(&bytes)
         .map_err(|_| ImportError::Manifest("legacy meta.json is not UTF-8"))?;
-    let mut value = serde_json::from_str::<serde_json::Value>(&text)
+    let mut value = serde_json::from_str::<serde_json::Value>(text)
         .map_err(|_| ImportError::Manifest("legacy meta.json is invalid"))?;
     let color = if let Some(metadata) = value
         .get_mut("metadata")
@@ -120,36 +156,44 @@ pub(super) fn normalize_legacy_manifest(root: &Path, max_bytes: u64) -> Result<(
 }
 
 pub(super) fn read_manifest(root: &Path, max_bytes: u64) -> Result<Manifest, ImportError> {
-    let toml_path = root.join("meta.toml");
-    let json_path = root.join("meta.json");
-    let legacy_path = root.join("_deltamodInfo.json");
-    let value = if toml_path.exists() {
-        let metadata = fs::metadata(&toml_path)
-            .map_err(|_| ImportError::Manifest("root meta.toml is missing"))?;
-        if !metadata.is_file() || metadata.len() == 0 || metadata.len() > max_bytes {
-            return Err(ImportError::Manifest("meta.toml has an invalid size"));
-        }
-        let text = fs::read_to_string(&toml_path)
+    let canonical = read_optional_manifest_file(
+        root,
+        "meta.toml",
+        max_bytes,
+        "meta.toml could not be read safely",
+        "meta.toml has an invalid size",
+    )?;
+    let value = if let Some(bytes) = canonical {
+        let text = std::str::from_utf8(&bytes)
             .map_err(|_| ImportError::Manifest("meta.toml is not UTF-8"))?;
-        toml::from_str::<toml::Value>(&text)
+        toml::from_str::<toml::Value>(text)
             .map_err(|_| ImportError::Manifest("meta.toml is invalid"))?
     } else {
-        let path = if json_path.exists() {
-            json_path
+        let legacy_json = read_optional_manifest_file(
+            root,
+            "meta.json",
+            max_bytes,
+            "legacy meta.json could not be read safely",
+            "legacy meta.json has an invalid size",
+        )?;
+        let legacy = if let Some(bytes) = legacy_json {
+            Some(bytes)
         } else {
-            legacy_path
-        };
-        let metadata =
-            fs::metadata(&path).map_err(|_| ImportError::Manifest("root meta.toml is missing"))?;
-        if !metadata.is_file() || metadata.len() == 0 || metadata.len() > max_bytes {
-            return Err(ImportError::Manifest(
+            read_optional_manifest_file(
+                root,
+                "_deltamodInfo.json",
+                max_bytes,
+                "legacy meta.json could not be read safely",
                 "legacy meta.json has an invalid size",
-            ));
-        }
-        let text = fs::read_to_string(path)
+            )?
+        };
+        let Some(bytes) = legacy else {
+            return Err(ImportError::Manifest("root meta.toml is missing"));
+        };
+        let text = std::str::from_utf8(&bytes)
             .map_err(|_| ImportError::Manifest("legacy meta.json is not UTF-8"))?;
         json_to_toml(
-            serde_json::from_str::<serde_json::Value>(&text)
+            serde_json::from_str::<serde_json::Value>(text)
                 .map_err(|_| ImportError::Manifest("legacy meta.json is invalid"))?,
         )?
     };

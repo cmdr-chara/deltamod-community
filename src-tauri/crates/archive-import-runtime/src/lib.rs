@@ -724,9 +724,17 @@ fn write_source_metadata(
     source: &LegacySourceMetadata,
 ) -> Result<(), ImportError> {
     let path = root.join("meta.toml");
+    let bytes = crate::manifest::read_optional_manifest_file(
+        root,
+        "meta.toml",
+        max_bytes,
+        "meta.toml could not be read safely",
+        "meta.toml has an invalid size",
+    )?
+    .ok_or(ImportError::Manifest("root meta.toml is missing"))?;
     let text =
-        fs::read_to_string(&path).map_err(|_| ImportError::Manifest("meta.toml is not UTF-8"))?;
-    let mut value = toml::from_str::<toml::Value>(&text)
+        std::str::from_utf8(&bytes).map_err(|_| ImportError::Manifest("meta.toml is not UTF-8"))?;
+    let mut value = toml::from_str::<toml::Value>(text)
         .map_err(|_| ImportError::Manifest("meta.toml is invalid"))?;
     let metadata = value
         .get_mut("metadata")
@@ -745,7 +753,12 @@ fn write_source_metadata(
     if serialized.len() as u64 > max_bytes {
         return Err(ImportError::Manifest("meta.toml has an invalid size"));
     }
-    fs::write(path, serialized)?;
+    deltamod_storage_domain::atomic_write_bytes(&path, serialized.as_bytes(), false).map_err(
+        |error| match error {
+            deltamod_storage_domain::StorageError::Io(error) => ImportError::Io(error),
+            _ => ImportError::Manifest("meta.toml could not be written safely"),
+        },
+    )?;
     Ok(())
 }
 

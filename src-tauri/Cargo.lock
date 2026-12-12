@@ -855,6 +855,7 @@ version = "0.1.0"
 dependencies = [
  "deltamod-game-download-runtime",
  "deltamod-network-runtime",
+ "deltamod-storage-domain",
  "deltamod-tauri-os-adapters",
  "deltamod-tools-runtime",
  "flate2",
