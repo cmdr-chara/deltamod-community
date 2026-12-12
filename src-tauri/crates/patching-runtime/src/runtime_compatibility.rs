@@ -214,7 +214,7 @@ impl Runtime {
         match result {
             Ok(()) => {
                 journal.state = "patched".into();
-                journal.completed_at = Some(now_millis().to_string());
+                journal.completed_at = Some(now_iso8601());
                 if let Err(error) = write_journal(&journal_path, &journal) {
                     let restore_error = restore(&self.game_root, &journal_path, &mut journal).err();
                     let _ = staged.discard_verified();

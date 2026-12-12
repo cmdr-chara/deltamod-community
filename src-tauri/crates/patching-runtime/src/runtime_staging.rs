@@ -163,7 +163,7 @@ impl Runtime {
                 let mut full_log = script_log;
                 append_bounded_log(&mut full_log, &commit_log);
                 journal.state = "patched".into();
-                journal.completed_at = Some(now_millis().to_string());
+                journal.completed_at = Some(now_iso8601());
                 write_journal(&journal_path, &journal)
                     .map_err(|error| Error::Transaction(error.to_string()))?;
                 Ok(PatchResult {

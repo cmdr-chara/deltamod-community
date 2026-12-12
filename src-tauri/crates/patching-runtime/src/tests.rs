@@ -49,6 +49,28 @@ fn startup_recovery_is_a_noop_before_a_game_is_configured() {
 }
 
 #[test]
+fn journal_timestamps_match_node_iso8601_shape() {
+    assert_eq!(iso8601_millis_utc(0), "1970-01-01T00:00:00.000Z");
+    assert_eq!(iso8601_millis_utc(1), "1970-01-01T00:00:00.001Z");
+    assert_eq!(iso8601_millis_utc(999), "1970-01-01T00:00:00.999Z");
+    assert_eq!(
+        iso8601_millis_utc(1_767_000_000_299),
+        "2025-12-29T09:20:00.299Z"
+    );
+    assert_eq!(
+        iso8601_millis_utc(4_102_444_800_000),
+        "2100-01-01T00:00:00.000Z"
+    );
+    let journal = new_journal();
+    assert!(journal
+        .started_at
+        .as_deref()
+        .is_some_and(|value| value.len() == 24
+            && value.ends_with('Z')
+            && value.as_bytes()[10] == b'T'));
+}
+
+#[test]
 fn checked_relative_matches_shared_path_contract() {
     assert_eq!(
         checked_relative("data%2ftarget.txt").unwrap(),
