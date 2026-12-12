@@ -661,10 +661,14 @@ pub fn write_journal(path: &Path, journal: &Journal) -> Result<(), TransactionEr
     let temp = path.with_extension("json.tmp");
     let backup = journal_backup_path(path);
 
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temp)?;
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&temp)?;
     file.write_all(&bytes)?;
     file.flush()?;
     file.sync_all()?;

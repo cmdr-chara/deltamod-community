@@ -506,6 +506,28 @@ fn linked_primary_journal_is_invalid_not_missing() {
     unix,
     any(target_os = "linux", target_os = "android", target_vendor = "apple")
 ))]
+#[cfg(unix)]
+#[test]
+fn written_journals_are_private_on_unix() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let root = tempfile::tempdir().unwrap();
+    let journal_path = root.path().join("journal.json");
+    let journal = Journal {
+        schema_version: 1,
+        transaction_id: "1-2".into(),
+        state: "patching".into(),
+        started_at: None,
+        completed_at: None,
+        operations: Vec::new(),
+    };
+    write_journal(&journal_path, &journal).unwrap();
+    assert_eq!(
+        fs::metadata(&journal_path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+}
+
 #[test]
 fn journal_renames_never_replace_existing_target() {
     let root = tempfile::tempdir().unwrap();
