@@ -9,6 +9,24 @@ pub struct ProcessOutput {
     pub timed_out: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputStream {
+    Stdout,
+    Stderr,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputChunk {
+    pub stream: OutputStream,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamingProcessOutput {
+    pub status: ExitStatus,
+    pub chunks: Vec<OutputChunk>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct CancellationToken {
     cancelled: Arc<AtomicBool>,
@@ -329,8 +347,33 @@ pub fn run_bounded_with_cancel_probe(
     spec: &CommandSpec,
     timeout: Duration,
     max_output: usize,
-    mut cancellation_requested: impl FnMut() -> bool,
+    cancellation_requested: impl FnMut() -> bool,
 ) -> Result<ProcessOutput, RuntimeError> {
+    let output =
+        run_bounded_streaming_with_cancel_probe(spec, timeout, max_output, cancellation_requested)?;
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    for chunk in output.chunks {
+        match chunk.stream {
+            OutputStream::Stdout => stdout.extend_from_slice(&chunk.bytes),
+            OutputStream::Stderr => stderr.extend_from_slice(&chunk.bytes),
+        }
+    }
+    Ok(ProcessOutput {
+        status: output.status,
+        stdout: String::from_utf8_lossy(&stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&stderr).into_owned(),
+        truncated: false,
+        timed_out: false,
+    })
+}
+
+pub fn run_bounded_streaming_with_cancel_probe(
+    spec: &CommandSpec,
+    timeout: Duration,
+    max_output: usize,
+    mut cancellation_requested: impl FnMut() -> bool,
+) -> Result<StreamingProcessOutput, RuntimeError> {
     if cancellation_requested() {
         return Err(RuntimeError::Cancelled {
             kind: spec.kind.name(),
@@ -347,37 +390,71 @@ pub fn run_bounded_with_cancel_probe(
         (child.stdout.take(), child.stderr.take())
     };
     let output_state = Arc::new(OutputState::new(max_output));
-    let stdout_state = Arc::clone(&output_state);
-    let stdout_thread = thread::Builder::new()
-        .name("tools-runtime-stdout".into())
-        .spawn(move || {
-            stdout_pipe
-                .map(|pipe| read_bounded(pipe, &stdout_state))
-                .transpose()
-        })
-        .map_err(|source| RuntimeError::Output {
-            kind: spec.kind.name(),
-            source,
-        })?;
-    let stderr_state = Arc::clone(&output_state);
-    let stderr_thread = match thread::Builder::new()
-        .name("tools-runtime-stderr".into())
-        .spawn(move || {
-            stderr_pipe
-                .map(|pipe| read_bounded(pipe, &stderr_state))
-                .transpose()
-        }) {
-        Ok(handle) => handle,
-        Err(source) => {
-            let reap_result = owned.process.terminate_and_reap();
-            let stdout_result = join_output(stdout_thread, spec.kind.name());
-            reap_result?;
-            stdout_result?;
-            return Err(RuntimeError::Output {
+    let chunk_log = Arc::new(Mutex::new(Vec::new()));
+    #[cfg(unix)]
+    let reader_threads = {
+        // One poller drains both pipes in kernel-arrival order, mirroring how
+        // the Node event loop interleaves 'data' events from the two streams.
+        let mut pipes: Vec<(OutputStream, Box<dyn PipeStream>)> = Vec::new();
+        if let Some(pipe) = stdout_pipe {
+            pipes.push((OutputStream::Stdout, Box::new(pipe)));
+        }
+        if let Some(pipe) = stderr_pipe {
+            pipes.push((OutputStream::Stderr, Box::new(pipe)));
+        }
+        let poller_state = Arc::clone(&output_state);
+        let poller_log = Arc::clone(&chunk_log);
+        vec![thread::Builder::new()
+            .name("tools-runtime-output".into())
+            .spawn(move || read_streams_polled(pipes, &poller_state, &poller_log).map(Some))
+            .map_err(|source| RuntimeError::Output {
                 kind: spec.kind.name(),
                 source,
-            });
-        }
+            })?]
+    };
+    #[cfg(not(unix))]
+    let reader_threads = {
+        // Windows pipes cannot be polled with the unix primitive; two reader
+        // threads approximate emission order through scheduling instead.
+        let stdout_state = Arc::clone(&output_state);
+        let stdout_log = Arc::clone(&chunk_log);
+        let stdout_thread = thread::Builder::new()
+            .name("tools-runtime-stdout".into())
+            .spawn(move || {
+                stdout_pipe
+                    .map(|pipe| {
+                        read_streaming(pipe, &stdout_state, OutputStream::Stdout, &stdout_log)
+                    })
+                    .transpose()
+            })
+            .map_err(|source| RuntimeError::Output {
+                kind: spec.kind.name(),
+                source,
+            })?;
+        let stderr_state = Arc::clone(&output_state);
+        let stderr_log = Arc::clone(&chunk_log);
+        let stderr_thread = match thread::Builder::new()
+            .name("tools-runtime-stderr".into())
+            .spawn(move || {
+                stderr_pipe
+                    .map(|pipe| {
+                        read_streaming(pipe, &stderr_state, OutputStream::Stderr, &stderr_log)
+                    })
+                    .transpose()
+            }) {
+            Ok(handle) => handle,
+            Err(source) => {
+                let reap_result = owned.process.terminate_and_reap();
+                let stdout_result = join_output(stdout_thread, spec.kind.name());
+                reap_result?;
+                stdout_result?;
+                return Err(RuntimeError::Output {
+                    kind: spec.kind.name(),
+                    source,
+                });
+            }
+        };
+        vec![stdout_thread, stderr_thread]
     };
     let start = Instant::now();
     let outcome = loop {
@@ -402,9 +479,15 @@ pub fn run_bounded_with_cancel_probe(
     };
 
     let reap_result = owned.process.terminate_and_reap();
-    let output_result = join_outputs(stdout_thread, stderr_thread, spec.kind.name());
+    let mut output_result: Result<(), RuntimeError> = Ok(());
+    for handle in reader_threads {
+        let joined = join_output(handle, spec.kind.name());
+        if output_result.is_ok() {
+            output_result = joined.map(|_| ());
+        }
+    }
     reap_result?;
-    let (stdout, stderr) = output_result?;
+    output_result?;
 
     if output_state.overflowed.load(Ordering::Acquire) {
         return Err(RuntimeError::OutputOverflow {
@@ -414,13 +497,13 @@ pub fn run_bounded_with_cancel_probe(
     }
 
     match outcome {
-        RunOutcome::Completed(status) => Ok(ProcessOutput {
-            status,
-            stdout: String::from_utf8_lossy(&stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&stderr).into_owned(),
-            truncated: false,
-            timed_out: false,
-        }),
+        RunOutcome::Completed(status) => {
+            let chunks = chunk_log
+                .lock()
+                .map_err(|_| RuntimeError::Registry)?
+                .clone();
+            Ok(StreamingProcessOutput { status, chunks })
+        }
         RunOutcome::Stopped(reason) => Err(reason.error(spec.kind.name(), max_output)),
         RunOutcome::Failed(error) => Err(error),
     }
@@ -466,8 +549,95 @@ impl StopReason {
     }
 }
 
-fn read_bounded(mut reader: impl Read, state: &OutputState) -> io::Result<Vec<u8>> {
-    let mut bytes = Vec::new();
+#[cfg(unix)]
+trait PipeStream: Read + std::os::fd::AsFd + Send {}
+#[cfg(unix)]
+impl<T: Read + std::os::fd::AsFd + Send> PipeStream for T {}
+
+#[cfg(unix)]
+fn read_streams_polled(
+    pipes: Vec<(OutputStream, Box<dyn PipeStream>)>,
+    state: &OutputState,
+    log: &Mutex<Vec<OutputChunk>>,
+) -> io::Result<()> {
+    use rustix::event::{poll, PollFd, PollFlags};
+
+    let mut pipes = pipes;
+    let mut buffer = [0u8; 8192];
+    while !pipes.is_empty() {
+        let mut ready = Vec::new();
+        {
+            let mut pollfds: Vec<PollFd<'_>> = pipes
+                .iter()
+                .map(|(_, pipe)| PollFd::new(pipe, PollFlags::IN))
+                .collect();
+            match poll(&mut pollfds, None) {
+                Ok(_) => {}
+                Err(rustix::io::Errno::INTR) => continue,
+                Err(error) => {
+                    state.read_failed.store(true, Ordering::Release);
+                    return Err(error.into());
+                }
+            }
+            for (index, pollfd) in pollfds.iter().enumerate() {
+                if pollfd
+                    .revents()
+                    .intersects(PollFlags::IN | PollFlags::HUP | PollFlags::ERR)
+                {
+                    ready.push(index);
+                }
+            }
+        }
+        let mut eof = Vec::new();
+        for index in ready {
+            let amount = match pipes[index].1.read(&mut buffer) {
+                Ok(0) => {
+                    eof.push(index);
+                    continue;
+                }
+                Ok(amount) => amount,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => {
+                    state.read_failed.store(true, Ordering::Release);
+                    return Err(error);
+                }
+            };
+            let kept = {
+                let mut remaining = state
+                    .remaining
+                    .lock()
+                    .map_err(|_| io::Error::other("output budget lock poisoned"))?;
+                let kept = amount.min(*remaining);
+                *remaining -= kept;
+                kept
+            };
+            if kept > 0 {
+                let stream = pipes[index].0;
+                log.lock()
+                    .map_err(|_| io::Error::other("output chunk lock poisoned"))?
+                    .push(OutputChunk {
+                        stream,
+                        bytes: buffer[..kept].to_vec(),
+                    });
+            }
+            if kept != amount {
+                state.overflowed.store(true, Ordering::Release);
+            }
+        }
+        for index in eof.into_iter().rev() {
+            pipes.remove(index);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn read_streaming(
+    mut reader: impl Read,
+    state: &OutputState,
+    stream: OutputStream,
+    log: &Mutex<Vec<OutputChunk>>,
+) -> io::Result<()> {
     let mut buffer = [0u8; 8192];
     loop {
         let amount = match reader.read(&mut buffer) {
@@ -489,28 +659,25 @@ fn read_bounded(mut reader: impl Read, state: &OutputState) -> io::Result<Vec<u8
             *remaining -= kept;
             kept
         };
-        bytes.extend_from_slice(&buffer[..kept]);
+        if kept > 0 {
+            log.lock()
+                .map_err(|_| io::Error::other("output chunk lock poisoned"))?
+                .push(OutputChunk {
+                    stream,
+                    bytes: buffer[..kept].to_vec(),
+                });
+        }
         if kept != amount {
             state.overflowed.store(true, Ordering::Release);
         }
     }
-    Ok(bytes)
+    Ok(())
 }
 
-fn join_outputs(
-    stdout: thread::JoinHandle<io::Result<Option<Vec<u8>>>>,
-    stderr: thread::JoinHandle<io::Result<Option<Vec<u8>>>>,
+fn join_output<T: Default>(
+    handle: thread::JoinHandle<io::Result<Option<T>>>,
     kind: &'static str,
-) -> Result<(Vec<u8>, Vec<u8>), RuntimeError> {
-    let stdout = join_output(stdout, kind);
-    let stderr = join_output(stderr, kind);
-    Ok((stdout?, stderr?))
-}
-
-fn join_output(
-    handle: thread::JoinHandle<io::Result<Option<Vec<u8>>>>,
-    kind: &'static str,
-) -> Result<Vec<u8>, RuntimeError> {
+) -> Result<T, RuntimeError> {
     handle
         .join()
         .map_err(|_| RuntimeError::Registry)?

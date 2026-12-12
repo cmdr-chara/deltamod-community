@@ -1,6 +1,6 @@
 use deltamod_tools_runtime::{
-    run_bounded, run_bounded_with_cancel, verify_tool, CancellationToken, CommandSpec,
-    ProcessRegistry, RuntimeError, ToolKind,
+    run_bounded, run_bounded_streaming_with_cancel_probe, run_bounded_with_cancel, verify_tool,
+    CancellationToken, CommandSpec, OutputStream, ProcessRegistry, RuntimeError, ToolKind,
 };
 use std::{
     collections::BTreeMap,
@@ -71,6 +71,21 @@ fn main() {
             io::stdout().flush().unwrap();
             io::stderr().write_all(&vec![b'e'; stderr_bytes]).unwrap();
             io::stderr().flush().unwrap();
+        }
+        Some("mixed") => {
+            // Give the harness reader threads time to start draining before
+            // the first write, then space writes so each becomes its own chunk.
+            thread::sleep(Duration::from_millis(250));
+            for (stream, tag) in [("out", "o1"), ("err", "e1"), ("out", "o2"), ("err", "e2")] {
+                if stream == "out" {
+                    io::stdout().write_all(tag.as_bytes()).unwrap();
+                    io::stdout().flush().unwrap();
+                } else {
+                    io::stderr().write_all(tag.as_bytes()).unwrap();
+                    io::stderr().flush().unwrap();
+                }
+                thread::sleep(Duration::from_millis(150));
+            }
         }
         Some("spawn-descendant") => {
             spawn_descendant(&args[1]);
@@ -409,4 +424,115 @@ fn unpinned_commands_fail_closed() {
         error,
         RuntimeError::UnpinnedExecutable { kind: "G3MTool" }
     ));
+}
+
+#[test]
+fn streaming_capture_preserves_chunk_arrival_order() {
+    let _serial = serial_process_test();
+    let dir = tempfile::tempdir().unwrap();
+    let executable = fake_executable(dir.path());
+    let spec = pinned_spec(executable, dir.path(), vec!["mixed".into()]);
+    let output =
+        run_bounded_streaming_with_cancel_probe(&spec, Duration::from_secs(10), 4096, || false)
+            .unwrap();
+    assert!(output.status.success());
+    let merged: Vec<(OutputStream, String)> = output
+        .chunks
+        .iter()
+        .map(|chunk| {
+            (
+                chunk.stream,
+                String::from_utf8_lossy(&chunk.bytes).into_owned(),
+            )
+        })
+        .collect();
+    let flattened: Vec<String> = merged
+        .iter()
+        .map(|(stream, text)| {
+            format!(
+                "{}:{text}",
+                match stream {
+                    OutputStream::Stdout => "out",
+                    OutputStream::Stderr => "err",
+                }
+            )
+        })
+        .collect();
+    assert_eq!(
+        flattened,
+        vec!["out:o1", "err:e1", "out:o2", "err:e2"],
+        "chunks must arrive in emission order"
+    );
+}
+
+#[test]
+fn streaming_capture_shares_one_exact_budget_across_streams() {
+    let _serial = serial_process_test();
+    let dir = tempfile::tempdir().unwrap();
+    let executable = fake_executable(dir.path());
+    let spec = pinned_spec(
+        executable,
+        dir.path(),
+        vec!["output".into(), "600".into(), "400".into()],
+    );
+    let output =
+        run_bounded_streaming_with_cancel_probe(&spec, Duration::from_secs(5), 1000, || false)
+            .unwrap();
+    let total: usize = output.chunks.iter().map(|chunk| chunk.bytes.len()).sum();
+    assert_eq!(total, 1000);
+}
+
+#[test]
+fn streaming_capture_overflow_is_structured_and_terminates() {
+    let _serial = serial_process_test();
+    let dir = tempfile::tempdir().unwrap();
+    let executable = fake_executable(dir.path());
+    let spec = pinned_spec(
+        executable,
+        dir.path(),
+        vec!["output".into(), "600".into(), "600".into()],
+    );
+    let error =
+        run_bounded_streaming_with_cancel_probe(&spec, Duration::from_secs(5), 1000, || false)
+            .unwrap_err();
+    assert!(matches!(
+        error,
+        RuntimeError::OutputOverflow {
+            kind: "G3MTool",
+            limit: 1000
+        }
+    ));
+}
+
+#[test]
+fn streaming_capture_cancellation_is_structured() {
+    let _serial = serial_process_test();
+    let dir = tempfile::tempdir().unwrap();
+    let executable = fake_executable(dir.path());
+    let spec = pinned_spec(executable, dir.path(), vec!["sleep".into()]);
+    let started = Instant::now();
+    let mut probes = 0u32;
+    let error =
+        run_bounded_streaming_with_cancel_probe(&spec, Duration::from_secs(10), 4096, || {
+            probes += 1;
+            probes > 3
+        })
+        .unwrap_err();
+    assert!(matches!(error, RuntimeError::Cancelled { kind: "G3MTool" }));
+    assert!(started.elapsed() < Duration::from_secs(2));
+}
+
+#[test]
+fn buffered_adapter_matches_streaming_content() {
+    let _serial = serial_process_test();
+    let dir = tempfile::tempdir().unwrap();
+    let executable = fake_executable(dir.path());
+    let spec = pinned_spec(
+        executable,
+        dir.path(),
+        vec!["output".into(), "300".into(), "200".into()],
+    );
+    let buffered = run_bounded(&spec, Duration::from_secs(5), 4096).unwrap();
+    assert_eq!(buffered.stdout, "o".repeat(300));
+    assert_eq!(buffered.stderr, "e".repeat(200));
 }

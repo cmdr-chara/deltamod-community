@@ -15,7 +15,7 @@ fence-windows = "0.1.0-alpha.2"
 deltamod-windows-cross-rename = { path = "../windows-cross-rename" }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["fs", "process"] }
+rustix = { version = "1", features = ["event", "fs", "process"] }
 
 [dev-dependencies]
 tempfile = "3"

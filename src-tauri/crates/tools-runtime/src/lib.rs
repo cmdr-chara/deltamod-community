@@ -11,8 +11,9 @@ pub use owned_tree::{
     rename_owned_file_replace, rename_owned_tree,
 };
 pub use process::{
-    run_bounded, run_bounded_with_cancel, run_bounded_with_cancel_probe, CancellationToken,
-    OwnedProcess, ProcessOutput, ProcessRegistry,
+    run_bounded, run_bounded_streaming_with_cancel_probe, run_bounded_with_cancel,
+    run_bounded_with_cancel_probe, CancellationToken, OutputChunk, OutputStream, OwnedProcess,
+    ProcessOutput, ProcessRegistry, StreamingProcessOutput,
 };
 
 pub use secure_path::{
