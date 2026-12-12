@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -448,7 +448,7 @@ impl Runtime {
             .suffix(".part")
             .tempfile_in(&self.download_root)
             .map_err(|_| RuntimeError::Storage)?;
-        let (_file, part_path) = temporary.keep().map_err(|_| RuntimeError::Storage)?;
+        let (file, part_path) = temporary.keep().map_err(|_| RuntimeError::Storage)?;
         let final_path = self
             .download_root
             .join(format!("{operation_id}.game-archive"));
@@ -457,7 +457,7 @@ impl Runtime {
                 operation_id,
                 selected.metadata.provider(),
                 resolved,
-                &part_path,
+                fs::File::from_std(file),
                 &cancelled,
                 &mut progress,
             )
@@ -514,7 +514,7 @@ impl Runtime {
         operation_id: Uuid,
         provider: Provider,
         resolved: ResolvedArtifact,
-        destination: &Path,
+        mut output: fs::File,
         cancelled: &CancellationToken,
         progress: &mut F,
     ) -> Result<(String, Option<String>), RuntimeError>
@@ -533,9 +533,6 @@ impl Runtime {
         if declared.is_some_and(|size| size > MAX_ARCHIVE_BYTES) {
             return Err(RuntimeError::ArchiveTooLarge);
         }
-        let mut output = fs::File::create(destination)
-            .await
-            .map_err(|_| RuntimeError::Storage)?;
         let mut stream = response.bytes_stream();
         let mut hasher = Sha256::new();
         let mut completed = 0_u64;
