@@ -42,6 +42,7 @@ describe('native patch transaction worker', () => {
         expect(run({ action: 'restore', game_root: data.game, journal: saved })).toEqual({ ok: true });
         expect(fs.readFileSync(path.join(data.game, 'data', 'target.txt'), 'utf8')).toBe('original');
         expect(fs.existsSync(path.join(data.game, '.deltamod-community-patch-journal.json'))).toBe(false);
+        expect(fs.existsSync(path.join(data.game, '.deltamod-community-patch-backups'))).toBe(false);
     });
 
     it('creates missing target parents for new backup targets', () => {

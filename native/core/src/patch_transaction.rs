@@ -709,6 +709,9 @@ pub fn restore(
         write_journal(journal_path, journal)?;
     }
     fs::remove_dir_all(&backup_root).ok();
+    if let Some(parent) = backup_root.parent() {
+        let _ = fs::remove_dir(parent);
+    }
     let fallback = journal_backup_path(journal_path);
     if object_exists(&fallback)? {
         fs::remove_file(&fallback)?;
@@ -978,6 +981,28 @@ mod tests {
         ));
         assert!(!outside.join("newdir").exists());
         assert!(journal.operations.is_empty());
+    }
+
+    #[test]
+    fn restore_removes_the_empty_backup_parent() {
+        let root = tempfile::tempdir().unwrap();
+        let game = root.path().join("game");
+        fs::create_dir_all(&game).unwrap();
+        fs::write(game.join("data.win"), b"original").unwrap();
+        let journal_path = game.join(".deltamod-community-patch-journal.json");
+        let mut journal = Journal {
+            schema_version: 1,
+            transaction_id: "1-1".into(),
+            state: "patching".into(),
+            started_at: None,
+            completed_at: None,
+            operations: Vec::new(),
+        };
+
+        backup(&game, &journal_path, &mut journal, "data.win").unwrap();
+        restore(&game, &journal_path, &mut journal).unwrap();
+
+        assert!(!game.join(".deltamod-community-patch-backups").exists());
     }
 
     #[test]
