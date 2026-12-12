@@ -84,6 +84,19 @@ describe('native patch transaction worker', () => {
         expect(response).toMatchObject({ ok: false, code: 'PATCH_TRANSACTION_INVALID' });
     });
 
+    it('rejects encoded and backslash traversal in journal paths', () => {
+        const data = fixture();
+        for (const target of ['data\\..\\outside', '%252e%252e%252foutside']) {
+            const response = run({
+                action: 'restore',
+                game_root: data.game,
+                journal: journal('123-456', [{ type: 'remove', target, state: 'applied' }])
+            });
+            expect(response).toMatchObject({ ok: false, code: 'PATCH_TRANSACTION_INVALID' });
+        }
+        expect(fs.readFileSync(path.join(data.game, 'data', 'target.txt'), 'utf8')).toBe('original');
+    });
+
     it('fails closed when an applied backup is missing', () => {
         const data = fixture();
         const response = run({ action: 'restore', game_root: data.game, journal: journal('123-456', [{ type: 'restore', target: 'data/target.txt', backup: 'data/target.txt', state: 'applied' }]) });

@@ -49,6 +49,28 @@ fn startup_recovery_is_a_noop_before_a_game_is_configured() {
 }
 
 #[test]
+fn checked_relative_matches_shared_path_contract() {
+    assert_eq!(
+        checked_relative("data%2ftarget.txt").unwrap(),
+        PathBuf::from("data/target.txt")
+    );
+    assert_eq!(
+        checked_relative("mods//./data\\file").unwrap(),
+        PathBuf::from("mods/data/file")
+    );
+    for invalid in [
+        "../outside",
+        "data\\..\\outside",
+        "%252e%252e%252foutside",
+        "/absolute",
+        "C:drive-relative",
+        ".",
+    ] {
+        assert!(checked_relative(invalid).is_err(), "{invalid}");
+    }
+}
+
+#[test]
 fn platform_mapping_matches_node_contract() {
     let mac = PlatformDefinition {
         data_files: vec!["game.ios".into()],
@@ -546,6 +568,57 @@ fn direct_patch_is_journaled_and_restorable() {
     assert!(game.join(JOURNAL_NAME).is_file());
     runtime.restore().unwrap();
     assert_eq!(fs::read(game.join("data.win")).unwrap(), b"original");
+}
+
+#[test]
+fn encoded_patch_target_uses_the_shared_normalized_path_end_to_end() {
+    let root = tempfile::tempdir().unwrap();
+    let game = root.path().join("game");
+    let mods = root.path().join("mods");
+    let packet = mods.join("one");
+    fs::create_dir_all(game.join("data")).unwrap();
+    fs::create_dir_all(&packet).unwrap();
+    fs::write(game.join("data/target.txt"), b"original").unwrap();
+    fs::write(packet.join("new.bin"), b"patched").unwrap();
+    fs::write(packet.join("__deltaID.json"), r#"{"uniqueId":"id"}"#).unwrap();
+    fs::write(
+        packet.join("meta.toml"),
+        "[metadata]
+name='Test'
+",
+    )
+    .unwrap();
+    fs::write(
+        packet.join("modding.xml"),
+        r#"<root><patch type="override" patch="new.bin" to="data%2ftarget.txt"/></root>"#,
+    )
+    .unwrap();
+    let runtime = Runtime {
+        game_root: game.clone(),
+        mod_root: mods,
+        tools_root: root.path().join("tools"),
+        hash_cache_path: root.path().join("hash.json"),
+        reference_root: None,
+        platform: PatchPlatform::Linux,
+        platform_name: "linux".into(),
+        arch: "x64".into(),
+        definition: PlatformDefinition {
+            data_files: vec!["data.win".into()],
+            patch_layout: "windows-root".into(),
+            content_root: None,
+        },
+    };
+
+    assert!(
+        runtime
+            .patch(&["id".into()], "patch-encoded", |_| {}, || false)
+            .unwrap()
+            .patched
+    );
+    assert_eq!(fs::read(game.join("data/target.txt")).unwrap(), b"patched");
+    assert!(!game.join("data%2ftarget.txt").exists());
+    runtime.restore().unwrap();
+    assert_eq!(fs::read(game.join("data/target.txt")).unwrap(), b"original");
 }
 
 #[cfg(unix)]

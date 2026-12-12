@@ -25,6 +25,7 @@ use deltamod_lifecycle_runtime::{
 use deltamod_native_core::{
     patch_plan::{validate_patch_plan, PatchCandidate, PatchPlanRequest, PatchPlatform, PatchType},
     patch_transaction::{backup, load_journal, restore, write_journal, Journal},
+    path_security::validate_relative_path,
 };
 #[cfg(any(unix, windows))]
 use deltamod_product_contracts::{
@@ -45,7 +46,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     fs::{self, File},
     io::{self, Write},
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -345,23 +346,14 @@ fn validate_operation_id(id: &str) -> Result<(), Error> {
     }
 }
 fn checked_relative(value: &str) -> Result<PathBuf, ()> {
-    let path = Path::new(value);
-    if value.is_empty()
-        || value.contains('\0')
-        || path.is_absolute()
-        || value.as_bytes().get(1) == Some(&b':')
-        || path.components().any(|c| {
-            matches!(
-                c,
-                Component::ParentDir | Component::RootDir | Component::Prefix(_)
-            )
-        })
-    {
+    let path = validate_relative_path(value).map_err(|_| ())?;
+    if path == Path::new(".") {
         Err(())
     } else {
-        Ok(path.to_owned())
+        Ok(path)
     }
 }
+
 fn join_relative(a: &str, b: &str) -> Result<String, Error> {
     checked_relative(a).map_err(|_| Error::InvalidTarget)?;
     Ok(format!(

@@ -1,4 +1,5 @@
 use super::*;
+use std::path::Component;
 
 impl Runtime {
     pub fn check_required_files(
@@ -270,7 +271,9 @@ impl Runtime {
                 mod_tree_sha256: (candidate.patch_type == PatchType::Csx && snapshot_csx_resources)
                     .then(|| tree_sha256(&candidate.mod_root))
                     .transpose()?,
-                target: self.game_root.join(&candidate.mapped_target),
+                target: self.game_root.join(
+                    checked_relative(&candidate.mapped_target).map_err(|_| Error::InvalidTarget)?,
+                ),
                 candidate,
             });
         }

@@ -1,6 +1,6 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
@@ -47,18 +47,12 @@ pub struct Operation {
 }
 
 fn relative(root: &Path, value: &str) -> Result<PathBuf, TransactionError> {
-    if value.is_empty() || value.len() > MAX_STRING_BYTES || value.contains('\0') {
+    if value.len() > MAX_STRING_BYTES {
         return Err(TransactionError::Invalid);
     }
-    let path = Path::new(value);
-    if path.is_absolute()
-        || path.components().any(|component| {
-            matches!(
-                component,
-                Component::ParentDir | Component::RootDir | Component::Prefix(_)
-            )
-        })
-    {
+    let path = crate::path_security::validate_relative_path(value)
+        .map_err(|_| TransactionError::Invalid)?;
+    if path == Path::new(".") {
         return Err(TransactionError::Invalid);
     }
     let result = root.join(path);
@@ -728,6 +722,42 @@ mod tests {
                     Err(TransactionError::Invalid)
                 ),
                 "{invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn journal_paths_reject_encoded_and_backslash_traversal() {
+        let root = tempfile::tempdir().unwrap();
+        let mut journal = Journal {
+            schema_version: 1,
+            transaction_id: "1-1".into(),
+            state: "patching".into(),
+            started_at: None,
+            completed_at: None,
+            operations: Vec::new(),
+        };
+        for target in [
+            "../outside",
+            r"data\..\outside",
+            "%252e%252e%252foutside",
+            "/absolute",
+            r"\\device",
+            "C:drive-relative",
+            ".",
+        ] {
+            journal.operations = vec![Operation {
+                kind: "remove".into(),
+                target: target.into(),
+                backup: None,
+                state: "applied".into(),
+            }];
+            assert!(
+                matches!(
+                    validate(&journal, root.path()),
+                    Err(TransactionError::Invalid)
+                ),
+                "{target}"
             );
         }
     }
