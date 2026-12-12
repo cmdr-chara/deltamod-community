@@ -73,6 +73,17 @@ describe('native patch transaction worker', () => {
         expect(fs.readFileSync(path.join(data.game, 'data', 'target.txt'), 'utf8')).toBe('original');
     });
 
+    it('rejects deep symlinked ancestors that escape the game root', () => {
+        if (process.platform === 'win32') return;
+        const data = fixture();
+        const outside = path.join(data.root, 'outside');
+        fs.mkdirSync(path.join(outside, 'nested'), { recursive: true });
+        fs.symlinkSync(outside, path.join(data.game, 'linked'), 'dir');
+        const operation = { type: 'restore', target: 'linked/nested/target.txt', backup: 'linked/nested/target.txt', state: 'pending' };
+        const response = run({ action: 'restore', game_root: data.game, journal: journal('123-456', [operation]) });
+        expect(response).toMatchObject({ ok: false, code: 'PATCH_TRANSACTION_INVALID' });
+    });
+
     it('fails closed when an applied backup is missing', () => {
         const data = fixture();
         const response = run({ action: 'restore', game_root: data.game, journal: journal('123-456', [{ type: 'restore', target: 'data/target.txt', backup: 'data/target.txt', state: 'applied' }]) });

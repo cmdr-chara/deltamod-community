@@ -99,6 +99,40 @@ fn valid_transaction_id(value: &str) -> bool {
         && process.bytes().all(|byte| byte.is_ascii_digit())
 }
 
+fn nearest_existing_ancestor(path: &Path) -> Result<PathBuf, TransactionError> {
+    let mut current = path;
+    loop {
+        match fs::symlink_metadata(current) {
+            Ok(_) => return Ok(current.to_path_buf()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let Some(parent) = current.parent() else {
+                    return Err(TransactionError::Invalid);
+                };
+                if parent == current {
+                    return Err(TransactionError::Invalid);
+                }
+                current = parent;
+            }
+            Err(error) => return Err(TransactionError::Io(error)),
+        }
+    }
+}
+
+fn validate_existing_ancestors(canonical_root: &Path, path: &Path) -> Result<(), TransactionError> {
+    let ancestor = nearest_existing_ancestor(path)?;
+    let canonical_ancestor = fs::canonicalize(ancestor).map_err(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            TransactionError::Invalid
+        } else {
+            TransactionError::Io(error)
+        }
+    })?;
+    if !canonical_ancestor.starts_with(canonical_root) {
+        return Err(TransactionError::Invalid);
+    }
+    Ok(())
+}
+
 pub fn validate(journal: &Journal, game_root: &Path) -> Result<(), TransactionError> {
     if journal.schema_version != 1
         || journal.transaction_id.len() > MAX_STRING_BYTES
@@ -115,6 +149,8 @@ pub fn validate(journal: &Journal, game_root: &Path) -> Result<(), TransactionEr
             journal.transaction_id
         ),
     )?;
+    let canonical_root = fs::canonicalize(game_root)?;
+    validate_existing_ancestors(&canonical_root, &backup_root)?;
     let mut targets = std::collections::HashSet::new();
     let mut backups = std::collections::HashSet::new();
     for operation in &journal.operations {
@@ -133,6 +169,7 @@ pub fn validate(journal: &Journal, game_root: &Path) -> Result<(), TransactionEr
             return Err(TransactionError::Invalid);
         }
         safe_parent(&target)?;
+        validate_existing_ancestors(&canonical_root, &target)?;
         if operation.kind == "restore" {
             let backup_name = operation
                 .backup
@@ -147,6 +184,7 @@ pub fn validate(journal: &Journal, game_root: &Path) -> Result<(), TransactionEr
             if !backups.insert(backup_key) {
                 return Err(TransactionError::Invalid);
             }
+            validate_existing_ancestors(&canonical_root, &backup)?;
             if let Some(parent) = backup.parent() {
                 match fs::symlink_metadata(parent) {
                     Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
@@ -692,6 +730,75 @@ mod tests {
                 "{invalid}"
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn deep_target_and_backup_reject_symlinked_ancestors_that_escape() {
+        let root = tempfile::tempdir().unwrap();
+        let game = root.path().join("game");
+        let outside = root.path().join("outside");
+        fs::create_dir_all(game.join("data")).unwrap();
+        fs::create_dir_all(outside.join("nested")).unwrap();
+        std::os::unix::fs::symlink(&outside, game.join("linked")).unwrap();
+
+        let journal = Journal {
+            schema_version: 1,
+            transaction_id: "1-1".into(),
+            state: "patching".into(),
+            started_at: None,
+            completed_at: None,
+            operations: vec![Operation {
+                kind: "restore".into(),
+                target: "linked/nested/target.txt".into(),
+                backup: Some("linked/nested/target.txt".into()),
+                state: "pending".into(),
+            }],
+        };
+        assert!(matches!(
+            validate(&journal, &game),
+            Err(TransactionError::Invalid)
+        ));
+
+        let backup_root = game.join(".deltamod-community-patch-backups").join("1-1");
+        fs::create_dir_all(&backup_root).unwrap();
+        std::os::unix::fs::symlink(&outside, backup_root.join("linked")).unwrap();
+        let backup_escape = Journal {
+            operations: vec![Operation {
+                kind: "restore".into(),
+                target: "data/target.txt".into(),
+                backup: Some("linked/nested/target.txt".into()),
+                state: "pending".into(),
+            }],
+            ..journal
+        };
+        assert!(matches!(
+            validate(&backup_escape, &game),
+            Err(TransactionError::Invalid)
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn deep_target_allows_symlinked_ancestor_that_stays_inside_the_game() {
+        let root = tempfile::tempdir().unwrap();
+        let game = root.path().join("game");
+        fs::create_dir_all(game.join("real/nested")).unwrap();
+        std::os::unix::fs::symlink(game.join("real"), game.join("linked")).unwrap();
+        let journal = Journal {
+            schema_version: 1,
+            transaction_id: "1-1".into(),
+            state: "patching".into(),
+            started_at: None,
+            completed_at: None,
+            operations: vec![Operation {
+                kind: "restore".into(),
+                target: "linked/nested/target.txt".into(),
+                backup: Some("linked/nested/target.txt".into()),
+                state: "pending".into(),
+            }],
+        };
+        assert!(validate(&journal, &game).is_ok());
     }
 
     #[test]
