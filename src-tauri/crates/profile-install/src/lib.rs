@@ -16,7 +16,9 @@ use deltamod_storage_domain::{
     atomic_write_bytes, atomic_write_json, load_json, parse_legacy_json, InstallationRecord,
     ProfileStore, StorageError,
 };
-use deltamod_tools_runtime::{inspect_directory_identity, StablePathIdentity};
+use deltamod_tools_runtime::{
+    inspect_directory_identity, read_relative_regular_file, StablePathIdentity,
+};
 use serde::{Deserialize, Serialize};
 
 mod recovery;
@@ -834,7 +836,17 @@ impl Runtime {
         // The copy can take minutes. Snapshot only when publishing metadata so
         // profile changes completed during the copy survive success and rollback.
         let snapshot = (|| -> Result<_, RuntimeError> {
-            let previous_store = fs::read(&store_path)?;
+            let parent = store_path
+                .parent()
+                .ok_or_else(|| RuntimeError::Domain("invalid installation store".into()))?;
+            let name = store_path
+                .file_name()
+                .ok_or_else(|| RuntimeError::Domain("invalid installation store".into()))?;
+            let previous_store = read_relative_regular_file(
+                parent,
+                Path::new(name),
+                deltamod_storage_domain::MAX_STORED_JSON_BYTES,
+            )?;
             let previous_value: Value = parse_legacy_json(&previous_store)?;
             let store = previous_value
                 .as_object()

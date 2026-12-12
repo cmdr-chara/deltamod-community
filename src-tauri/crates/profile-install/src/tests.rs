@@ -671,6 +671,37 @@ fn legacy_reimport_store_read_or_parse_failure_preserves_store_and_live_files() 
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn legacy_reimport_rejects_hardlinked_store_without_touching_live_files() {
+    let directory = tempdir().unwrap();
+    let source = directory.path().join("source");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("data.win"), b"old").unwrap();
+    let root = directory.path().join("runtime");
+    let runtime = Runtime::open(&root).unwrap();
+    runtime
+        .legacy_create_installation(0, &source, "Managed".into(), true, legacy_store_fields())
+        .unwrap();
+    let profile = runtime.legacy_profile_folder(0).unwrap();
+    let live = profile.join("deltaruneInstall");
+    let store_path = profile.join("store.json");
+    let shared = profile.join("shared-store.json");
+    fs::rename(&store_path, &shared).unwrap();
+    fs::hard_link(&shared, &store_path).unwrap();
+    let shared_before = fs::read(&shared).unwrap();
+    fs::write(source.join("data.win"), b"replacement").unwrap();
+
+    assert!(runtime
+        .legacy_reimport_installation(0, &source, "linux".into())
+        .is_err());
+
+    assert_eq!(fs::read(&shared).unwrap(), shared_before);
+    assert_eq!(fs::read(&store_path).unwrap(), shared_before);
+    assert_eq!(fs::read(live.join("data.win")).unwrap(), b"old");
+    assert!(!profile.join("deltaruneInstall-reimport-1").exists());
+}
+
 #[test]
 fn legacy_indexes_and_names_are_bounded() {
     let directory = tempdir().unwrap();
