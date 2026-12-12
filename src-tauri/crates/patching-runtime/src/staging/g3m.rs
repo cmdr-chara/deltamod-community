@@ -32,8 +32,18 @@ pub(super) struct ProducedFile {
 }
 
 impl ProducedFile {
-    pub(super) fn path(&self) -> &Path {
-        &self.path
+    pub(super) fn copy_verified_to(
+        &self,
+        destination: &Path,
+        max_bytes: u64,
+    ) -> Result<VerifiedFile, SecurePathError> {
+        let name = self.path.file_name().ok_or(SecurePathError::Unsafe)?;
+        copy_relative_regular_file_verified(
+            self._scratch.path(),
+            Path::new(name),
+            destination,
+            max_bytes,
+        )
     }
 }
 
@@ -148,5 +158,35 @@ fn data_extension(relative: &Path) -> &'static str {
         Some("unx") => "unx",
         Some("droid") => "droid",
         _ => "win",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn output_copy_never_overwrites_a_collision() {
+        let scratch = tempfile::tempdir().unwrap();
+        let produced_path = scratch.path().join("output.win");
+        fs::write(&produced_path, b"produced").unwrap();
+        let produced = ProducedFile {
+            _scratch: scratch,
+            path: produced_path,
+        };
+        let workspace = tempfile::tempdir().unwrap();
+        let collision = workspace.path().join("artifact");
+        fs::write(&collision, b"preserved").unwrap();
+        assert!(produced
+            .copy_verified_to(&collision, MAX_STAGED_ARTIFACT_BYTES)
+            .is_err());
+        assert_eq!(fs::read(&collision).unwrap(), b"preserved");
+
+        let output = workspace.path().join("new-artifact");
+        let copied = produced
+            .copy_verified_to(&output, MAX_STAGED_ARTIFACT_BYTES)
+            .unwrap();
+        assert_eq!(fs::read(&output).unwrap(), b"produced");
+        assert_eq!(copied.size(), 8);
     }
 }

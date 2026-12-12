@@ -566,8 +566,8 @@ pub(super) fn stage_patch_outputs(
         })?;
         let (output_directory, output) = operation_paths(workspace.path(), completed)?;
         let produced = run_g3m_group(runtime, tool, &patches, &cancelled)?;
-        fs::rename(produced.path(), &output).map_err(StagingError::io)?;
-        let built = inspect_regular_file(&output, MAX_STAGED_ARTIFACT_BYTES)
+        let built = produced
+            .copy_verified_to(&output, MAX_STAGED_ARTIFACT_BYTES)
             .map_err(|error| StagingError::from_secure(error, StagingErrorCode::InvalidOutput))?;
         let target_precondition = capture_target_precondition(&plan.game_root, &target)?;
         let expected_target_sha256 = match &target_precondition.expected {
