@@ -1,12 +1,14 @@
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 const MAX_OPERATIONS: usize = 10_000;
 const MAX_STRING_BYTES: usize = 32_768;
+const MAX_JOURNAL_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug, Error)]
 pub enum TransactionError {
@@ -183,12 +185,237 @@ fn object_exists(path: &Path) -> Result<bool, TransactionError> {
     }
 }
 
-fn read_journal_file(path: &Path) -> Result<Journal, TransactionError> {
-    let metadata = fs::symlink_metadata(path)?;
-    if !metadata.is_file() || metadata.file_type().is_symlink() {
+#[cfg(unix)]
+type JournalIdentity = (u64, u64);
+#[cfg(windows)]
+type JournalIdentity = fence_windows::FileIdentity;
+#[cfg(not(any(unix, windows)))]
+type JournalIdentity = ();
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct JournalSnapshot {
+    identity: JournalIdentity,
+    len: u64,
+    modified: Option<SystemTime>,
+    links: u64,
+}
+
+#[cfg(unix)]
+fn journal_identity(metadata: &fs::Metadata) -> JournalIdentity {
+    use std::os::unix::fs::MetadataExt;
+    (metadata.dev(), metadata.ino())
+}
+
+#[cfg(unix)]
+fn journal_link_count(metadata: &fs::Metadata) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    metadata.nlink()
+}
+
+#[cfg(windows)]
+fn journal_link_count(_metadata: &fs::Metadata, link_count: u32) -> u64 {
+    u64::from(link_count)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn journal_identity(_metadata: &fs::Metadata) -> JournalIdentity {}
+
+#[cfg(not(any(unix, windows)))]
+fn journal_link_count(_metadata: &fs::Metadata) -> u64 {
+    1
+}
+
+#[cfg(windows)]
+fn is_reparse_point(metadata: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    metadata.file_attributes() & 0x400 != 0
+}
+
+#[cfg(not(windows))]
+fn is_reparse_point(_metadata: &fs::Metadata) -> bool {
+    false
+}
+
+fn validate_journal_metadata(metadata: &fs::Metadata) -> Result<(), TransactionError> {
+    if !metadata.is_file() || metadata.file_type().is_symlink() || is_reparse_point(metadata) {
         return Err(TransactionError::Invalid);
     }
-    serde_json::from_slice(&fs::read(path)?).map_err(|_| TransactionError::Invalid)
+    if metadata.len() > MAX_JOURNAL_BYTES {
+        return Err(TransactionError::Invalid);
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn journal_snapshot(metadata: &fs::Metadata) -> Result<JournalSnapshot, TransactionError> {
+    validate_journal_metadata(metadata)?;
+    let links = journal_link_count(metadata);
+    if links != 1 {
+        return Err(TransactionError::Invalid);
+    }
+    Ok(JournalSnapshot {
+        identity: journal_identity(metadata),
+        len: metadata.len(),
+        modified: metadata.modified().ok(),
+        links,
+    })
+}
+
+#[cfg(windows)]
+fn journal_snapshot(
+    metadata: &fs::Metadata,
+    identity: JournalIdentity,
+    link_count: u32,
+) -> Result<JournalSnapshot, TransactionError> {
+    validate_journal_metadata(metadata)?;
+    let links = journal_link_count(metadata, link_count);
+    if links != 1 {
+        return Err(TransactionError::Invalid);
+    }
+    Ok(JournalSnapshot {
+        identity,
+        len: metadata.len(),
+        modified: metadata.modified().ok(),
+        links,
+    })
+}
+
+#[cfg(not(any(unix, windows)))]
+fn journal_snapshot(metadata: &fs::Metadata) -> Result<JournalSnapshot, TransactionError> {
+    validate_journal_metadata(metadata)?;
+    Ok(JournalSnapshot {
+        identity: journal_identity(metadata),
+        len: metadata.len(),
+        modified: metadata.modified().ok(),
+        links: journal_link_count(metadata),
+    })
+}
+
+struct OpenedJournal {
+    file: File,
+    #[cfg(windows)]
+    node: fence_windows::NodeHandle,
+}
+
+#[cfg(unix)]
+fn open_journal_file(path: &Path) -> Result<(OpenedJournal, JournalSnapshot), TransactionError> {
+    let file = File::open(path)?;
+    let snapshot = journal_snapshot(&file.metadata()?)?;
+    Ok((OpenedJournal { file }, snapshot))
+}
+
+#[cfg(windows)]
+fn windows_node_metadata(path: &Path) -> Result<fence_windows::NodeMetadata, TransactionError> {
+    use fence_windows::RootHandle;
+    let parent = path.parent().ok_or(TransactionError::Invalid)?;
+    let name = path.file_name().ok_or(TransactionError::Invalid)?;
+    let root = RootHandle::open(parent).map_err(|error| io::Error::other(error.to_string()))?;
+    let node = root
+        .directory()
+        .open_named_child(name)
+        .map_err(|error| io::Error::other(error.to_string()))?;
+    Ok(node.metadata())
+}
+
+#[cfg(windows)]
+fn open_journal_file(path: &Path) -> Result<(OpenedJournal, JournalSnapshot), TransactionError> {
+    use fence_windows::{NodeKind, RootHandle};
+
+    let parent = path.parent().ok_or(TransactionError::Invalid)?;
+    let name = path.file_name().ok_or(TransactionError::Invalid)?;
+    let root = RootHandle::open(parent).map_err(|error| io::Error::other(error.to_string()))?;
+    let node = root
+        .directory()
+        .open_named_child(name)
+        .map_err(|error| io::Error::other(error.to_string()))?;
+    let native = node.metadata();
+    if native.kind != NodeKind::RegularFile
+        || native.link_count != 1
+        || native.size > MAX_JOURNAL_BYTES
+    {
+        return Err(TransactionError::Invalid);
+    }
+    let file = node
+        .try_clone_file()
+        .map_err(|error| io::Error::other(error.to_string()))?;
+    let metadata = file.metadata()?;
+    if metadata.len() != native.size {
+        return Err(TransactionError::Invalid);
+    }
+    let snapshot = journal_snapshot(&metadata, native.identity, native.link_count)?;
+    Ok((OpenedJournal { file, node }, snapshot))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn open_journal_file(path: &Path) -> Result<(OpenedJournal, JournalSnapshot), TransactionError> {
+    let file = File::open(path)?;
+    let snapshot = journal_snapshot(&file.metadata()?)?;
+    Ok((OpenedJournal { file }, snapshot))
+}
+
+#[cfg(unix)]
+fn opened_journal_snapshot(file: &File) -> Result<JournalSnapshot, TransactionError> {
+    journal_snapshot(&file.metadata()?)
+}
+
+#[cfg(windows)]
+fn opened_journal_snapshot(opened: &OpenedJournal) -> Result<JournalSnapshot, TransactionError> {
+    let native = opened
+        .node
+        .refresh_metadata()
+        .map_err(|error| io::Error::other(error.to_string()))?;
+    opened
+        .node
+        .verify_path_identity()
+        .map_err(|error| io::Error::other(error.to_string()))?;
+    if native.link_count != 1 || native.size > MAX_JOURNAL_BYTES {
+        return Err(TransactionError::Invalid);
+    }
+    journal_snapshot(&opened.file.metadata()?, native.identity, native.link_count)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn opened_journal_snapshot(file: &File) -> Result<JournalSnapshot, TransactionError> {
+    journal_snapshot(&file.metadata()?)
+}
+
+#[cfg(any(unix, not(any(unix, windows))))]
+fn journal_path_snapshot(path: &Path) -> Result<JournalSnapshot, TransactionError> {
+    journal_snapshot(&fs::symlink_metadata(path)?)
+}
+
+#[cfg(windows)]
+fn journal_path_snapshot(path: &Path) -> Result<JournalSnapshot, TransactionError> {
+    let metadata = fs::symlink_metadata(path)?;
+    let native = windows_node_metadata(path)?;
+    if native.kind != fence_windows::NodeKind::RegularFile {
+        return Err(TransactionError::Invalid);
+    }
+    journal_snapshot(&metadata, native.identity, native.link_count)
+}
+
+fn read_journal_file(path: &Path) -> Result<Journal, TransactionError> {
+    let before = journal_path_snapshot(path)?;
+    let (mut opened, opened_before) = open_journal_file(path)?;
+    if opened_before != before {
+        return Err(TransactionError::Invalid);
+    }
+    let mut bytes = Vec::new();
+    Read::by_ref(&mut opened.file)
+        .take(MAX_JOURNAL_BYTES.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_JOURNAL_BYTES {
+        return Err(TransactionError::Invalid);
+    }
+    #[cfg(windows)]
+    let opened_after = opened_journal_snapshot(&opened)?;
+    #[cfg(not(windows))]
+    let opened_after = opened_journal_snapshot(&opened.file)?;
+    let after = journal_path_snapshot(path)?;
+    if opened_after != before || after != before {
+        return Err(TransactionError::Invalid);
+    }
+    serde_json::from_slice(&bytes).map_err(|_| TransactionError::Invalid)
 }
 
 pub fn load_journal(path: &Path) -> Result<Option<Journal>, TransactionError> {
@@ -499,6 +726,29 @@ mod tests {
         assert!(write_journal(&journal_path, &journal).is_err());
         assert_eq!(fs::read(&temporary).unwrap(), b"do not replace");
         assert!(!journal_path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hardlinked_primary_journal_is_invalid() {
+        let root = tempfile::tempdir().unwrap();
+        let journal_path = root.path().join(".deltamod-community-patch-journal.json");
+        let journal = Journal {
+            schema_version: 1,
+            transaction_id: "1-1".into(),
+            state: "patching".into(),
+            started_at: None,
+            completed_at: None,
+            operations: Vec::new(),
+        };
+        write_journal(&journal_path, &journal).unwrap();
+        assert!(load_journal(&journal_path).unwrap().is_some());
+
+        let shared = root.path().join("shared-journal.json");
+        fs::rename(&journal_path, &shared).unwrap();
+        fs::hard_link(&shared, &journal_path).unwrap();
+        let error = load_journal(&journal_path).unwrap_err();
+        assert!(matches!(error, TransactionError::Invalid));
     }
 
     #[cfg(unix)]
