@@ -305,7 +305,7 @@ where
     }
     if let Err(error) = rename_commit_tree(&source, destination) {
         if rename_commit_tree(&backup_path, destination).is_ok() {
-            let _ = fs::remove_dir_all(source);
+            let _ = remove_owned_commit_tree(&source);
             let _ = fs::remove_file(&journal);
         }
         return Err(error);
