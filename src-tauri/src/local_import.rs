@@ -1,8 +1,13 @@
 use crate::{channels, state};
 use deltamod_profile_install_runtime::MAX_LEGACY_INSTALLATION_INDEX;
 use deltamod_tauri_os_adapters::ChoiceBackend;
+use deltamod_tools_runtime::read_relative_regular_file;
 use serde_json::{json, Value};
-use std::{ffi::OsString, fs, io::Read, path::PathBuf};
+use std::{
+    ffi::OsString,
+    fs,
+    path::{Path, PathBuf},
+};
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
 
@@ -52,23 +57,17 @@ fn validate_launch_marker(path: PathBuf) -> Result<HandoffIntent, &'static str> 
     if !path.is_absolute() {
         return Err("The Deltamod launch marker path is not absolute.");
     }
-    let metadata = fs::symlink_metadata(&path)
-        .map_err(|_| "The Deltamod launch marker is no longer available.")?;
-    if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() > 128 {
-        return Err("The Deltamod launch marker is invalid.");
-    }
-    let marker =
-        fs::canonicalize(&path).map_err(|_| "The Deltamod launch marker could not be resolved.")?;
-    let mut file =
-        fs::File::open(&marker).map_err(|_| "The Deltamod launch marker could not be read.")?;
-    let mut bytes = Vec::new();
-    file.by_ref()
-        .take(129)
-        .read_to_end(&mut bytes)
-        .map_err(|_| "The Deltamod launch marker could not be read.")?;
-    if bytes.len() > 128 {
-        return Err("The Deltamod launch marker is invalid.");
-    }
+    let parent = path
+        .parent()
+        .ok_or("The Deltamod launch marker is invalid.")?;
+    let name = path
+        .file_name()
+        .ok_or("The Deltamod launch marker is invalid.")?;
+    let parent = fs::canonicalize(parent)
+        .map_err(|_| "The Deltamod launch marker could not be resolved.")?;
+    let bytes = read_relative_regular_file(&parent, Path::new(name), 128)
+        .map_err(|_| "The Deltamod launch marker is invalid.")?;
+    let marker = parent.join(name);
     if bytes == LAUNCH_MARKER {
         let handoff_root = std::env::temp_dir().join(HANDOFF_DIRECTORY);
         let handoff_root = fs::canonicalize(handoff_root)
@@ -317,5 +316,29 @@ mod tests {
         fs::write(&marker, b"deltamod-community-select-v1\n256\n").unwrap();
         assert!(parse_handoff_arg(marker.into_os_string()).is_err());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_launch_marker_is_rejected_without_reading_the_shared_file() {
+        let root = std::env::temp_dir().join(HANDOFF_DIRECTORY);
+        fs::create_dir_all(&root).unwrap();
+        let unique = format!(
+            "linked-{}-{}.deltamod-open",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let shared = root.join(format!("{unique}.shared"));
+        let marker = root.join(&unique);
+        fs::write(&shared, LAUNCH_MARKER).unwrap();
+        fs::hard_link(&shared, &marker).unwrap();
+
+        assert!(parse_handoff_arg(marker.clone().into_os_string()).is_err());
+        assert_eq!(fs::read(&shared).unwrap(), LAUNCH_MARKER);
+        fs::remove_file(marker).unwrap();
+        fs::remove_file(shared).unwrap();
     }
 }
