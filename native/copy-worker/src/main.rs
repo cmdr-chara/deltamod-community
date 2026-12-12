@@ -81,20 +81,13 @@ fn run() -> Result<(), StagedCopyError> {
             io::ErrorKind::InvalidInput,
             "invalid retries",
         )))?;
-    let available_bytes = args
-        .next()
-        .and_then(|value| value.into_string().ok())
-        .and_then(|value| {
-            if value == "null" {
-                Some(None)
-            } else {
-                value.parse::<u64>().ok().map(Some)
-            }
-        })
-        .ok_or(StagedCopyError::CopyFailed(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "invalid available bytes",
-        )))?;
+    let available_bytes =
+        args.next()
+            .and_then(parse_available_bytes)
+            .ok_or(StagedCopyError::CopyFailed(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid available bytes",
+            )))?;
     if args.next().is_some() {
         return Err(StagedCopyError::CopyFailed(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -175,6 +168,15 @@ fn run() -> Result<(), StagedCopyError> {
     emit(&Event::Done)
 }
 
+fn parse_available_bytes(value: std::ffi::OsString) -> Option<Option<u64>> {
+    let value = value.into_string().ok()?;
+    if value == "null" {
+        return Some(None);
+    }
+    let parsed = value.parse::<u64>().ok()?;
+    (parsed <= deltamod_native_core::staged_copy::JS_MAX_SAFE_INTEGER).then_some(Some(parsed))
+}
+
 fn valid_operation_id(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 128
@@ -190,5 +192,26 @@ fn main() {
             message: error.to_string(),
         });
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_available_bytes;
+    use deltamod_native_core::staged_copy::JS_MAX_SAFE_INTEGER;
+    use std::ffi::OsString;
+
+    #[test]
+    fn available_bytes_match_javascript_safe_integer_contract() {
+        assert_eq!(
+            parse_available_bytes(OsString::from(JS_MAX_SAFE_INTEGER.to_string())),
+            Some(Some(JS_MAX_SAFE_INTEGER))
+        );
+        assert_eq!(
+            parse_available_bytes(OsString::from((JS_MAX_SAFE_INTEGER + 1).to_string())),
+            None
+        );
+        assert_eq!(parse_available_bytes(OsString::from("null")), Some(None));
+        assert_eq!(parse_available_bytes(OsString::from("-1")), None);
     }
 }
