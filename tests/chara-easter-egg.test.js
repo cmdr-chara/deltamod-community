@@ -40,10 +40,11 @@ describe('Chara theme-selector encounter', () => {
             path.join(projectRoot, 'web', 'views', 'themesel', 'index.js'),
             'utf8'
         );
-        const mainSource = fs.readFileSync(
-            path.join(projectRoot, 'src-tauri', 'src', 'main.rs'),
-            'utf8'
-        );
+        const mainSource = ['main.rs', 'dispatch.rs']
+            .map((file) =>
+                fs.readFileSync(path.join(projectRoot, 'src-tauri', 'src', file), 'utf8')
+            )
+            .join('\n');
         const handlerStart = mainSource.indexOf("BackendChannel::Quit => {");
         const handlerEnd = mainSource.indexOf("BackendChannel::Log =>", handlerStart);
         const quitHandler = mainSource.slice(handlerStart, handlerEnd);
