@@ -271,13 +271,51 @@ async function syncDirectory(target) {
     }
 }
 
+function stagedKey(relative) {
+    return String(relative).replace(/\\/g, '/');
+}
+
+async function stagedDirectorySnapshot(target) {
+    let stats;
+    try {
+        stats = await fs.promises.lstat(target);
+    } catch {
+        throw new StagedCopyError('STAGING_COLLISION', `The staged directory is missing or unsafe: ${target}`, { destination: target });
+    }
+    if (!stats.isDirectory() || stats.isSymbolicLink()) {
+        throw new StagedCopyError('STAGING_COLLISION', `The staged directory is missing or unsafe: ${target}`, { destination: target });
+    }
+    return stats;
+}
+
+async function verifyStagedDirectory(target, expected) {
+    const actual = await stagedDirectorySnapshot(target);
+    if (!sameDirectorySnapshot(actual, expected)) {
+        throw new StagedCopyError('STAGING_COLLISION', `The staged directory changed during copying: ${target}`, { destination: target });
+    }
+}
+
+async function verifyStagedAncestors(staging, relative, stagingSnapshot, directorySnapshots) {
+    await verifyStagedDirectory(staging, stagingSnapshot);
+    const parts = stagedKey(relative).split('/').slice(0, -1);
+    let key = '';
+    for (const part of parts) {
+        key = key ? `${key}/${part}` : part;
+        const expected = directorySnapshots.get(key);
+        if (!expected) {
+            throw new StagedCopyError('STAGING_COLLISION', `The staged directory changed during copying: ${key}`, { destination: staging });
+        }
+        await verifyStagedDirectory(path.join(staging, ...key.split('/')), expected);
+    }
+}
+
 async function copyFileWithProgress(source, destination, context) {
     const attempts = Math.max(1, context.retries ?? 3);
     let lastError;
 
     for (let attempt = 1; attempt <= attempts; attempt++) {
         checkCancelled(context.signal);
-        await fs.promises.mkdir(path.dirname(destination), { recursive: true });
+        if (context.verifyStaging) await context.verifyStaging();
         let input;
         let output;
         let created = false;
@@ -412,6 +450,8 @@ async function copyDirectoryAtomic(options) {
         throw new StagedCopyError('STAGING_COLLISION', `The staging path already exists: ${staging}`, { destination: staging });
     }
     await fs.promises.mkdir(staging);
+    const stagingSnapshot = await stagedDirectorySnapshot(staging);
+    const directorySnapshots = new Map();
     let completedBytes = 0;
 
     try {
@@ -419,9 +459,20 @@ async function copyDirectoryAtomic(options) {
             checkCancelled(options.signal);
             const stagedPath = path.join(staging, entry.relative);
             if (entry.type === 'directory') {
-                await fs.promises.mkdir(stagedPath, { recursive: true });
+                await verifyStagedAncestors(staging, entry.relative, stagingSnapshot, directorySnapshots);
+                try {
+                    await fs.promises.mkdir(stagedPath);
+                } catch (error) {
+                    throw new StagedCopyError('COPY_FAILED', `Failed to create staged directory: ${error.message}`, {
+                        destination: stagedPath,
+                        operation: 'mkdir',
+                        cause: error.code
+                    });
+                }
+                directorySnapshots.set(stagedKey(entry.relative), await stagedDirectorySnapshot(stagedPath));
                 continue;
             }
+            await verifyStagedAncestors(staging, entry.relative, stagingSnapshot, directorySnapshots);
             await copyFileWithProgress(entry.absolute, stagedPath, {
                 operationId,
                 signal: options.signal,
@@ -432,12 +483,23 @@ async function copyDirectoryAtomic(options) {
                 expectedSize: entry.size,
                 snapshot: entry.snapshot,
                 sourceMode: entry.snapshot.mode,
-                onProgress: options.onProgress
+                onProgress: options.onProgress,
+                verifyStaging: () => verifyStagedAncestors(staging, entry.relative, stagingSnapshot, directorySnapshots)
             });
             completedBytes += entry.size;
         }
         checkCancelled(options.signal);
         await verifySourceTree(inventory);
+        await verifyStagedDirectory(staging, stagingSnapshot);
+        for (const entry of inventory.entries) {
+            if (entry.type === 'directory') {
+                const expected = directorySnapshots.get(stagedKey(entry.relative));
+                if (!expected) {
+                    throw new StagedCopyError('STAGING_COLLISION', `The staged directory changed during copying: ${entry.relative}`, { destination: staging });
+                }
+                await verifyStagedDirectory(path.join(staging, entry.relative), expected);
+            }
+        }
         options.onProgress?.({
             operationId,
             phase: 'commit',

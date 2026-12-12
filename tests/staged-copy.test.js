@@ -146,6 +146,83 @@ it('rejects source names outside the native single-component contract', async ()
     }
 });
 
+
+it('fallback does not create staged directories through a preexisting symlink', async () => {
+    if (process.platform === 'win32') return;
+    const root = temporaryRoot();
+    const source = path.join(root, 'source');
+    const outside = path.join(root, 'outside');
+    const destination = path.join(root, 'destination');
+    const operationId = 'linked-directory';
+    const staging = path.join(root, '.destination.importing-linked-directory');
+    fs.mkdirSync(path.join(source, 'nested'), { recursive: true });
+    fs.writeFileSync(path.join(source, 'nested', 'data.win'), 'data');
+    fs.mkdirSync(outside);
+    const originalMkdir = fs.promises.mkdir;
+    let triggered = false;
+    fs.promises.mkdir = async (target, ...args) => {
+        const result = await originalMkdir.call(fs.promises, target, ...args);
+        if (!triggered && path.resolve(String(target)) === staging) {
+            triggered = true;
+            fs.symlinkSync(outside, path.join(staging, 'nested'), 'dir');
+        }
+        return result;
+    };
+
+    try {
+        await expect(copyDirectoryAtomic({
+            source,
+            destination,
+            operationId,
+            sidecarPath: undefined
+        })).rejects.toMatchObject({ code: 'COPY_FAILED' });
+    } finally {
+        fs.promises.mkdir = originalMkdir;
+    }
+    expect(triggered).toBe(true);
+    expect(fs.existsSync(path.join(outside, 'data.win'))).toBe(false);
+    expect(fs.existsSync(destination)).toBe(false);
+});
+
+it('fallback detects replacement of a staged directory before copying into it', async () => {
+    if (process.platform === 'win32') return;
+    const root = temporaryRoot();
+    const source = path.join(root, 'source');
+    const outside = path.join(root, 'outside');
+    const destination = path.join(root, 'destination');
+    const operationId = 'replaced-directory';
+    const staging = path.join(root, '.destination.importing-replaced-directory');
+    const stagedNested = path.join(staging, 'nested');
+    fs.mkdirSync(path.join(source, 'nested'), { recursive: true });
+    fs.writeFileSync(path.join(source, 'nested', 'data.win'), 'data');
+    fs.mkdirSync(outside);
+    const originalMkdir = fs.promises.mkdir;
+    let triggered = false;
+    fs.promises.mkdir = async (target, ...args) => {
+        const result = await originalMkdir.call(fs.promises, target, ...args);
+        if (!triggered && path.resolve(String(target)) === stagedNested) {
+            triggered = true;
+            fs.renameSync(stagedNested, `${stagedNested}.hidden`);
+            fs.symlinkSync(outside, stagedNested, 'dir');
+        }
+        return result;
+    };
+
+    try {
+        await expect(copyDirectoryAtomic({
+            source,
+            destination,
+            operationId,
+            sidecarPath: undefined
+        })).rejects.toMatchObject({ code: 'STAGING_COLLISION' });
+    } finally {
+        fs.promises.mkdir = originalMkdir;
+    }
+    expect(triggered).toBe(true);
+    expect(fs.existsSync(path.join(outside, 'data.win'))).toBe(false);
+    expect(fs.existsSync(destination)).toBe(false);
+});
+
 it('fallback rejects source mutation before publishing the destination', async () => {
     const root = temporaryRoot();
     const source = path.join(root, 'source');
