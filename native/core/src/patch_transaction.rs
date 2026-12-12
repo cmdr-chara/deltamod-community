@@ -501,6 +501,7 @@ pub fn write_journal(path: &Path, journal: &Journal) -> Result<(), TransactionEr
     drop(file);
 
     if !object_exists(path)? && object_exists(&backup)? {
+        journal_path_snapshot(&backup)?;
         fs::rename(&backup, path)?;
         sync_parent(path)?;
     }
@@ -518,6 +519,7 @@ pub fn write_journal(path: &Path, journal: &Journal) -> Result<(), TransactionEr
     if object_exists(&backup)? {
         fs::remove_file(&backup)?;
     }
+    journal_path_snapshot(path)?;
     fs::rename(path, &backup)?;
     if let Err(error) = sync_parent(path) {
         let _ = fs::rename(&backup, path);
@@ -949,6 +951,49 @@ mod tests {
             .unwrap()
             .file_type()
             .is_symlink());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_journal_files_are_not_promoted_or_replaced_during_write() {
+        let root = tempfile::tempdir().unwrap();
+        let journal_path = root.path().join(".deltamod-community-patch-journal.json");
+        let backup = journal_backup_path(&journal_path);
+        let outside = root.path().join("outside.json");
+        fs::write(&outside, b"outside").unwrap();
+        let journal = Journal {
+            schema_version: 1,
+            transaction_id: "1-1".into(),
+            state: "patching".into(),
+            started_at: None,
+            completed_at: None,
+            operations: Vec::new(),
+        };
+
+        std::os::unix::fs::symlink(&outside, &backup).unwrap();
+        assert!(matches!(
+            write_journal(&journal_path, &journal),
+            Err(TransactionError::Invalid)
+        ));
+        assert!(fs::symlink_metadata(&backup)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert!(!journal_path.exists());
+        assert_eq!(fs::read(&outside).unwrap(), b"outside");
+        fs::remove_file(&backup).unwrap();
+        fs::remove_file(journal_path.with_extension("json.tmp")).unwrap();
+
+        std::os::unix::fs::symlink(&outside, &journal_path).unwrap();
+        assert!(matches!(
+            write_journal(&journal_path, &journal),
+            Err(TransactionError::Invalid)
+        ));
+        assert!(fs::symlink_metadata(&journal_path)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(fs::read(&outside).unwrap(), b"outside");
     }
 
     #[test]

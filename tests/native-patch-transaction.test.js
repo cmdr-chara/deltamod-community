@@ -70,6 +70,20 @@ describe('native patch transaction worker', () => {
         expect(fs.existsSync(target)).toBe(false);
     });
 
+    it('rejects linked journal files instead of promoting or replacing them', () => {
+        if (process.platform === 'win32') return;
+        const data = fixture();
+        const outside = path.join(data.root, 'outside.json');
+        fs.writeFileSync(outside, 'outside');
+        const journalPath = path.join(data.game, '.deltamod-community-patch-journal.json');
+        fs.symlinkSync(outside, `${journalPath}.bak`);
+        const response = run({ action: 'backup', game_root: data.game, journal: journal(), target: 'data/target.txt' });
+        expect(response).toMatchObject({ ok: false, code: 'PATCH_TRANSACTION_INVALID' });
+        expect(fs.lstatSync(`${journalPath}.bak`).isSymbolicLink()).toBe(true);
+        expect(fs.existsSync(journalPath)).toBe(false);
+        expect(fs.readFileSync(outside, 'utf8')).toBe('outside');
+    });
+
     it('rejects transaction ids without digits on both sides', () => {
         const data = fixture();
         for (const transactionId of ['-', '1-', '-1', '1--1']) {
