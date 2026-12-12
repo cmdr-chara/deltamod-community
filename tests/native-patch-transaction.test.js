@@ -38,6 +38,8 @@ describe('native patch transaction worker', () => {
         expect(run({ action: 'backup', game_root: data.game, journal: journal(), target: 'data/target.txt' })).toEqual({ ok: true });
         const saved = JSON.parse(fs.readFileSync(path.join(data.game, '.deltamod-community-patch-journal.json')));
         expect(saved.operations).toEqual([{ type: 'restore', target: 'data/target.txt', backup: 'data/target.txt', state: 'applied' }]);
+        expect(saved).not.toHaveProperty('startedAt');
+        expect(saved).not.toHaveProperty('completedAt');
         fs.writeFileSync(path.join(data.game, 'data', 'target.txt'), 'patched');
         expect(run({ action: 'restore', game_root: data.game, journal: saved })).toEqual({ ok: true });
         expect(fs.readFileSync(path.join(data.game, 'data', 'target.txt'), 'utf8')).toBe('original');

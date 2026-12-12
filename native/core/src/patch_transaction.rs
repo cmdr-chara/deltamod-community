@@ -28,9 +28,13 @@ pub struct Journal {
     #[serde(rename = "transactionId")]
     pub transaction_id: String,
     pub state: String,
-    #[serde(rename = "startedAt", default)]
+    #[serde(rename = "startedAt", default, skip_serializing_if = "Option::is_none")]
     pub started_at: Option<String>,
-    #[serde(rename = "completedAt", default)]
+    #[serde(
+        rename = "completedAt",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub completed_at: Option<String>,
     pub operations: Vec<Operation>,
 }
@@ -920,6 +924,31 @@ mod tests {
 
         restore(&game, &journal_path, &mut journal).unwrap();
         assert_eq!(fs::read(game.join("data/target.txt")).unwrap(), b"original");
+    }
+
+    #[test]
+    fn absent_journal_timestamps_are_omitted_and_legacy_null_is_accepted() {
+        let journal = Journal {
+            schema_version: 1,
+            transaction_id: "1-1".into(),
+            state: "patching".into(),
+            started_at: None,
+            completed_at: None,
+            operations: Vec::new(),
+        };
+        let encoded = serde_json::to_value(&journal).unwrap();
+        assert!(encoded.get("startedAt").is_none());
+        assert!(encoded.get("completedAt").is_none());
+
+        let explicit_null = serde_json::json!({
+            "schemaVersion": 1,
+            "transactionId": "1-1",
+            "state": "patching",
+            "startedAt": null,
+            "completedAt": null,
+            "operations": []
+        });
+        assert!(serde_json::from_value::<Journal>(explicit_null).is_ok());
     }
 
     #[test]
