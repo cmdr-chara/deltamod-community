@@ -1106,6 +1106,10 @@ describe('patch planning', () => {
             { ...valid, state: 'done' },
             { ...valid, operations: [{ ...operation, state: undefined }] },
             { ...valid, operations: [{ ...operation, unexpected: true }] },
+            { ...valid, transactionId: '-' },
+            { ...valid, transactionId: '1-' },
+            { ...valid, transactionId: '-1' },
+            { ...valid, transactionId: '1--1' },
             { ...valid, transactionId: `1${'0'.repeat(33_000)}-1` }
         ];
 
@@ -1114,6 +1118,25 @@ describe('patch planning', () => {
             expect(() => restore(data.game)).toThrow(/journal is invalid/i);
             expect(fs.readFileSync(target, 'utf8')).toBe('original');
         }
+    });
+
+    it('accepts legacy null backup fields on remove operations during recovery', () => {
+        const data = fixture();
+        const target = path.join(data.game, 'data', 'created.txt');
+        fs.writeFileSync(target, 'patched');
+        fs.writeFileSync(
+            path.join(data.game, '.deltamod-community-patch-journal.json'),
+            JSON.stringify({
+                schemaVersion: 1,
+                transactionId: '123-456',
+                state: 'patched',
+                operations: [{ type: 'remove', target: 'data/created.txt', backup: null, state: 'applied' }]
+            })
+        );
+
+        restore(data.game);
+        expect(fs.existsSync(target)).toBe(false);
+        expect(fs.existsSync(path.join(data.game, '.deltamod-community-patch-journal.json'))).toBe(false);
     });
 
     it('rejects a symlinked target parent even when it stays inside the game', () => {

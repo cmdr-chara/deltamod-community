@@ -1519,7 +1519,7 @@ function validateRecoveryJournal(journal, gameRoot) {
             || !['pending', 'applied'].includes(operation.state)
             || !transactionString(operation.target)
             || (operation.type === 'restore' && !transactionString(operation.backup))
-            || (operation.type === 'remove' && operation.backup !== undefined)
+            || (operation.type === 'remove' && operation.backup !== undefined && operation.backup !== null)
         ) {
             throw invalidRecoveryJournal();
         }

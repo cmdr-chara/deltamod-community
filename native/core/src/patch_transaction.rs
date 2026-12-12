@@ -41,7 +41,7 @@ pub struct Operation {
     #[serde(rename = "type")]
     pub kind: String,
     pub target: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup: Option<String>,
     pub state: String,
 }
@@ -89,15 +89,20 @@ fn safe_parent(path: &Path) -> Result<(), TransactionError> {
     Ok(())
 }
 
+fn valid_transaction_id(value: &str) -> bool {
+    let Some((timestamp, process)) = value.split_once('-') else {
+        return false;
+    };
+    !timestamp.is_empty()
+        && !process.is_empty()
+        && timestamp.bytes().all(|byte| byte.is_ascii_digit())
+        && process.bytes().all(|byte| byte.is_ascii_digit())
+}
+
 pub fn validate(journal: &Journal, game_root: &Path) -> Result<(), TransactionError> {
     if journal.schema_version != 1
         || journal.transaction_id.len() > MAX_STRING_BYTES
-        || journal.transaction_id.matches('-').count() != 1
-        || !journal
-            .transaction_id
-            .chars()
-            .all(|c| c.is_ascii_digit() || c == '-')
-        || journal.transaction_id.is_empty()
+        || !valid_transaction_id(&journal.transaction_id)
         || journal.operations.len() > MAX_OPERATIONS
         || !["patching", "patched"].contains(&journal.state.as_str())
     {
@@ -633,6 +638,61 @@ pub fn restore(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remove_operations_omit_backup_and_legacy_null_is_accepted() {
+        let operation = Operation {
+            kind: "remove".into(),
+            target: "data.win".into(),
+            backup: None,
+            state: "applied".into(),
+        };
+        let encoded = serde_json::to_value(&operation).unwrap();
+        assert!(encoded.get("backup").is_none());
+
+        let missing = serde_json::json!({
+            "type": "remove",
+            "target": "data.win",
+            "state": "applied"
+        });
+        assert!(serde_json::from_value::<Operation>(missing).is_ok());
+        let explicit_null = serde_json::json!({
+            "type": "remove",
+            "target": "data.win",
+            "backup": null,
+            "state": "applied"
+        });
+        assert_eq!(
+            serde_json::from_value::<Operation>(explicit_null)
+                .unwrap()
+                .backup,
+            None
+        );
+    }
+
+    #[test]
+    fn transaction_ids_require_digits_on_both_sides() {
+        let root = tempfile::tempdir().unwrap();
+        let mut journal = Journal {
+            schema_version: 1,
+            transaction_id: "1-1".into(),
+            state: "patching".into(),
+            started_at: None,
+            completed_at: None,
+            operations: Vec::new(),
+        };
+        assert!(validate(&journal, root.path()).is_ok());
+        for invalid in ["-", "1-", "-1", "1--1", "a-1", "1-a", "1_1"] {
+            journal.transaction_id = invalid.into();
+            assert!(
+                matches!(
+                    validate(&journal, root.path()),
+                    Err(TransactionError::Invalid)
+                ),
+                "{invalid}"
+            );
+        }
+    }
 
     #[test]
     fn missing_primary_recovers_from_backup_and_restores() {

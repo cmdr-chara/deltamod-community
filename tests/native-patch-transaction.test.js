@@ -44,6 +44,28 @@ describe('native patch transaction worker', () => {
         expect(fs.existsSync(path.join(data.game, '.deltamod-community-patch-journal.json'))).toBe(false);
     });
 
+    it('omits backup for remove operations and recovers the legacy null shape', () => {
+        const data = fixture();
+        const target = path.join(data.game, 'data', 'created.txt');
+        expect(run({ action: 'backup', game_root: data.game, journal: journal(), target: 'data/created.txt' })).toEqual({ ok: true });
+        const saved = JSON.parse(fs.readFileSync(path.join(data.game, '.deltamod-community-patch-journal.json')));
+        expect(saved.operations).toEqual([{ type: 'remove', target: 'data/created.txt', state: 'applied' }]);
+        expect(Object.hasOwn(saved.operations[0], 'backup')).toBe(false);
+
+        fs.writeFileSync(target, 'patched');
+        const legacy = { ...saved, operations: [{ ...saved.operations[0], backup: null }] };
+        expect(run({ action: 'restore', game_root: data.game, journal: legacy })).toEqual({ ok: true });
+        expect(fs.existsSync(target)).toBe(false);
+    });
+
+    it('rejects transaction ids without digits on both sides', () => {
+        const data = fixture();
+        for (const transactionId of ['-', '1-', '-1', '1--1']) {
+            const response = run({ action: 'restore', game_root: data.game, journal: journal(transactionId, []) });
+            expect(response).toMatchObject({ ok: false, code: 'PATCH_TRANSACTION_INVALID' });
+        }
+    });
+
     it('rejects malformed and escaping journals without mutating the target', () => {
         const data = fixture();
         const response = run({ action: 'restore', game_root: data.game, journal: journal('../../escape', [{ type: 'remove', target: '../outside', state: 'applied' }]) });
