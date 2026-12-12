@@ -269,9 +269,6 @@ impl Runtime {
             let relative = checked_relative(artifact.target().relative_path())
                 .map_err(|_| Error::InvalidTarget)?;
             let destination = self.game_root.join(&relative);
-            if let Some(parent) = destination.parent() {
-                fs::create_dir_all(parent)?;
-            }
             backup(
                 &self.game_root,
                 journal_path,
