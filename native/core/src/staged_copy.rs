@@ -329,6 +329,89 @@ fn checked_file_totals(
     Ok((file_count, total_bytes))
 }
 
+fn retryable_copy_error(error: &StagedCopyError) -> bool {
+    match error {
+        StagedCopyError::CopyFailed(error) => node_retryable_io_error(error),
+        _ => false,
+    }
+}
+
+#[cfg(unix)]
+fn node_retryable_io_error(error: &io::Error) -> bool {
+    let Some(raw) = error.raw_os_error() else {
+        return false;
+    };
+    raw == rustix::io::Errno::IO.raw_os_error()
+        || raw == rustix::io::Errno::BUSY.raw_os_error()
+        || raw == rustix::io::Errno::PERM.raw_os_error()
+        || raw == rustix::io::Errno::ACCESS.raw_os_error()
+}
+
+#[cfg(windows)]
+fn node_retryable_io_error(error: &io::Error) -> bool {
+    // Match libuv's Windows translation for the fallback contract: EPERM,
+    // EACCES, EBUSY, and the device/I/O failures it reports as EIO.
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    const ERROR_PRIVILEGE_NOT_HELD: i32 = 1314;
+    const WSAEACCES: i32 = 10013;
+    const ERROR_ELEVATION_REQUIRED: i32 = 740;
+    const ERROR_CANT_ACCESS_FILE: i32 = 1920;
+    const ERROR_LOCK_VIOLATION: i32 = 33;
+    const ERROR_PIPE_BUSY: i32 = 231;
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    const ERROR_BEGINNING_OF_MEDIA: i32 = 1102;
+    const ERROR_BUS_RESET: i32 = 1111;
+    const ERROR_CRC: i32 = 23;
+    const ERROR_DEVICE_DOOR_OPEN: i32 = 1166;
+    const ERROR_DEVICE_REQUIRES_CLEANING: i32 = 1165;
+    const ERROR_DISK_CORRUPT: i32 = 1393;
+    const ERROR_EOM_OVERFLOW: i32 = 1129;
+    const ERROR_FILEMARK_DETECTED: i32 = 1101;
+    const ERROR_GEN_FAILURE: i32 = 31;
+    const ERROR_INVALID_BLOCK_LENGTH: i32 = 1106;
+    const ERROR_IO_DEVICE: i32 = 1117;
+    const ERROR_NO_DATA_DETECTED: i32 = 1104;
+    const ERROR_NO_SIGNAL_SENT: i32 = 205;
+    const ERROR_OPEN_FAILED: i32 = 110;
+    const ERROR_SETMARK_DETECTED: i32 = 1103;
+    const ERROR_SIGNAL_REFUSED: i32 = 156;
+
+    matches!(
+        error.raw_os_error(),
+        Some(
+            ERROR_ACCESS_DENIED
+                | ERROR_PRIVILEGE_NOT_HELD
+                | WSAEACCES
+                | ERROR_ELEVATION_REQUIRED
+                | ERROR_CANT_ACCESS_FILE
+                | ERROR_LOCK_VIOLATION
+                | ERROR_PIPE_BUSY
+                | ERROR_SHARING_VIOLATION
+                | ERROR_BEGINNING_OF_MEDIA
+                | ERROR_BUS_RESET
+                | ERROR_CRC
+                | ERROR_DEVICE_DOOR_OPEN
+                | ERROR_DEVICE_REQUIRES_CLEANING
+                | ERROR_DISK_CORRUPT
+                | ERROR_EOM_OVERFLOW
+                | ERROR_FILEMARK_DETECTED
+                | ERROR_GEN_FAILURE
+                | ERROR_INVALID_BLOCK_LENGTH
+                | ERROR_IO_DEVICE
+                | ERROR_NO_DATA_DETECTED
+                | ERROR_NO_SIGNAL_SENT
+                | ERROR_OPEN_FAILED
+                | ERROR_SETMARK_DETECTED
+                | ERROR_SIGNAL_REFUSED
+        )
+    )
+}
+
+#[cfg(not(any(unix, windows)))]
+fn node_retryable_io_error(_error: &io::Error) -> bool {
+    false
+}
+
 pub fn copy_directory_staged<F, C>(
     inventory: &CopyInventory,
     destination: &Path,
@@ -424,7 +507,11 @@ where
                         | Err(error @ StagedCopyError::SourceChanged)
                         | Err(error @ StagedCopyError::SourceLinkBlocked) => return Err(error),
                         Err(error) => {
+                            let retryable = retryable_copy_error(&error);
                             last_error = Some(error);
+                            if !retryable {
+                                break;
+                            }
                             if attempt + 1 < attempts {
                                 std::thread::sleep(std::time::Duration::from_millis(
                                     150 * u64::from(attempt + 1),

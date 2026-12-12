@@ -140,6 +140,28 @@ fn failed_copy_removes_output_created_by_the_attempt() {
     assert!(!target.exists());
 }
 
+#[cfg(unix)]
+#[test]
+fn copy_retry_classification_matches_node_fallback() {
+    for raw in [5, 16, 1, 13] {
+        assert!(retryable_copy_error(&StagedCopyError::CopyFailed(
+            io::Error::from_raw_os_error(raw)
+        )));
+    }
+    for raw in [2, 17, 28, 22] {
+        assert!(!retryable_copy_error(&StagedCopyError::CopyFailed(
+            io::Error::from_raw_os_error(raw)
+        )));
+    }
+    assert!(!retryable_copy_error(&StagedCopyError::SourceChanged));
+    assert!(!retryable_copy_error(&StagedCopyError::CopyFailed(
+        io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "without an operating-system error"
+        )
+    )));
+}
+
 #[test]
 fn rejects_existing_destination_and_staging() {
     let root = tempdir().unwrap();
