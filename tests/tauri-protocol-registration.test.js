@@ -20,10 +20,9 @@ describe('packaged Tauri protocol registration', () => {
     });
 
     it('drops the executable argument before the existing strict handoff boundary', () => {
-        const controller = fs.readFileSync(
-            path.join(root, 'src-tauri', 'src', 'controller.rs'),
-            'utf8'
-        );
+        const controller = ['controller.rs', path.join('controller', 'protocol.rs')]
+            .map((file) => fs.readFileSync(path.join(root, 'src-tauri', 'src', file), 'utf8'))
+            .join('\n');
         expect(controller).toContain('app.deep_link()');
         expect(controller).toContain('.register_all()');
         expect(controller).toContain('args.into_iter().skip(1).map(OsString::from)');

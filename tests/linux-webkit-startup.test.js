@@ -11,7 +11,9 @@ describe('Linux WebKitGTK startup guard', () => {
     it('configures the Linux graphics environment during Tauri setup before WebKit windows exist', () => {
         const main = source('src-tauri/src/main.rs');
         const state = source('src-tauri/src/state.rs');
-        const controller = source('src-tauri/src/controller.rs');
+        const controller = source('src-tauri/src/controller.rs')
+            + '\n'
+            + source('src-tauri/src/controller/protocol.rs');
 
         expect(main).toContain('.setup(|app| {');
         expect(main).toContain('state::AppState::initialize_with_app(');
@@ -21,8 +23,7 @@ describe('Linux WebKitGTK startup guard', () => {
         );
 
         const installProtocols = controller.slice(
-            controller.indexOf('pub fn install_protocols'),
-            controller.indexOf('fn is_protocol_url')
+            controller.indexOf('pub fn install_protocols')
         );
         expect(installProtocols.indexOf('#[cfg(target_os = "linux")]'))
             .toBeLessThan(installProtocols.indexOf('linux_webkit::configure();'));
