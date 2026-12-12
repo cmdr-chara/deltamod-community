@@ -14,6 +14,14 @@ pub fn remove_owned_file(root: &Path, relative: &Path) -> Result<(), SecurePathE
     platform::remove_file(root, relative)
 }
 
+/// Unlink any non-directory leaf below a pinned, no-follow parent without a
+/// kind check. Unlink never follows links and never destroys content behind
+/// other hardlink names, so removing whatever leaf the name resolves to is
+/// safe by construction; directories are refused by the syscall itself.
+pub fn remove_owned_leaf(root: &Path, relative: &Path) -> Result<(), SecurePathError> {
+    platform::remove_leaf(root, relative)
+}
+
 /// Remove a directory below its canonical parent without reopening the full
 /// destination pathname or recursing through replaced links.
 pub fn remove_owned_directory(path: &Path) -> Result<(), SecurePathError> {
@@ -159,6 +167,11 @@ mod platform {
         {
             return Err(SecurePathError::Unsafe);
         }
+        fs::unlinkat(&parent, &name, AtFlags::empty()).map_err(error)?;
+        fs::fsync(&parent).map_err(error)
+    }
+    pub(super) fn remove_leaf(root: &Path, relative: &Path) -> Result<(), SecurePathError> {
+        let (parent, name) = parent(root, relative)?;
         fs::unlinkat(&parent, &name, AtFlags::empty()).map_err(error)?;
         fs::fsync(&parent).map_err(error)
     }
@@ -323,6 +336,14 @@ mod platform {
             .remove_child(&name)
             .map_err(error)
     }
+    pub(super) fn remove_leaf(root: &Path, relative: &Path) -> Result<(), SecurePathError> {
+        let (_pins, parent, name) = parents(root, relative)?;
+        MutationRoot::open(&parent)
+            .map_err(error)?
+            .directory()
+            .remove_child(&name)
+            .map_err(error)
+    }
     fn rename_impl(
         root: &Path,
         from: &Path,
@@ -411,6 +432,9 @@ mod platform {
     pub(super) fn remove_file(_: &Path, _: &Path) -> Result<(), SecurePathError> {
         Err(SecurePathError::Unsupported)
     }
+    pub(super) fn remove_leaf(_: &Path, _: &Path) -> Result<(), SecurePathError> {
+        Err(SecurePathError::Unsupported)
+    }
     pub(super) fn rename(_: &Path, _: &Path, _: &Path) -> Result<(), SecurePathError> {
         Err(SecurePathError::Unsupported)
     }
@@ -474,6 +498,41 @@ mod tests {
         assert!(remove_owned_file(dir.path(), Path::new("linked")).is_err());
         assert_eq!(fs::read(dir.path().join("victim")).unwrap(), b"victim");
         assert!(dir.path().join("linked").exists());
+    }
+
+    #[test]
+    fn leaf_cleanup_unlinks_links_and_hardlink_names_but_not_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("victim"), b"victim").unwrap();
+        fs::hard_link(dir.path().join("victim"), dir.path().join("alias")).unwrap();
+        remove_owned_leaf(dir.path(), Path::new("alias")).unwrap();
+        assert!(!dir.path().join("alias").exists());
+        assert_eq!(fs::read(dir.path().join("victim")).unwrap(), b"victim");
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.path().join("victim"), dir.path().join("link")).unwrap();
+            remove_owned_leaf(dir.path(), Path::new("link")).unwrap();
+            assert!(!dir.path().join("link").exists());
+            assert_eq!(fs::read(dir.path().join("victim")).unwrap(), b"victim");
+        }
+
+        fs::create_dir(dir.path().join("directory")).unwrap();
+        assert!(remove_owned_leaf(dir.path(), Path::new("directory")).is_err());
+        assert!(dir.path().join("directory").is_dir());
+
+        let managed = dir.path().join("managed");
+        let outside = dir.path().join("outside");
+        fs::create_dir(&managed).unwrap();
+        fs::create_dir(&outside).unwrap();
+        fs::write(managed.join("leaf"), b"leaf").unwrap();
+        fs::write(outside.join("preserved"), b"preserved").unwrap();
+        fs::rename(&managed, dir.path().join("moved")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, &managed).unwrap();
+        #[cfg(unix)]
+        assert!(remove_owned_leaf(&managed, Path::new("leaf")).is_err());
+        assert_eq!(fs::read(outside.join("preserved")).unwrap(), b"preserved");
     }
 
     #[test]

@@ -7,8 +7,8 @@ mod secure_path;
 #[cfg(windows)]
 pub use ancestor_pins::{pin_mutation_ancestors, AncestorPins};
 pub use owned_tree::{
-    remove_owned_directory, remove_owned_file, remove_owned_tree, rename_owned_entry,
-    rename_owned_file_replace, rename_owned_tree,
+    remove_owned_directory, remove_owned_file, remove_owned_leaf, remove_owned_tree,
+    rename_owned_entry, rename_owned_file_replace, rename_owned_tree,
 };
 pub use process::{
     run_bounded, run_bounded_streaming_with_cancel_probe, run_bounded_with_cancel,

@@ -692,12 +692,32 @@ fn sync_json_parent(_path: &Path) -> Result<(), io::Error> {
     Ok(())
 }
 
+fn owned_json_rename(
+    parent: &Path,
+    from: &std::ffi::OsStr,
+    to: &std::ffi::OsStr,
+) -> Result<(), io::Error> {
+    deltamod_tools_runtime::rename_owned_file_replace(parent, Path::new(from), Path::new(to))
+        .map_err(|error| io::Error::other(error.to_string()))
+}
+
+fn owned_json_remove(parent: &Path, name: &std::ffi::OsStr) -> Result<(), io::Error> {
+    deltamod_tools_runtime::remove_owned_file(parent, Path::new(name))
+        .map_err(|error| io::Error::other(error.to_string()))
+}
+
 fn atomic_json(path: &Path, value: &impl Serialize) -> Result<(), io::Error> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing parent"))?;
     fs::create_dir_all(parent)?;
+    let name = path
+        .file_name()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing name"))?;
     let backup = path.with_extension("json.bak");
+    let backup_name = backup
+        .file_name()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing backup name"))?;
 
     let mut temp = tempfile::NamedTempFile::new_in(parent)?;
     serde_json::to_writer(&mut temp, value)?;
@@ -705,41 +725,59 @@ fn atomic_json(path: &Path, value: &impl Serialize) -> Result<(), io::Error> {
     temp.as_file_mut().sync_all()?;
     let (file, temp_path) = temp.keep().map_err(|error| error.error)?;
     drop(file);
+    let temp_name = temp_path
+        .file_name()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing temp name"))?;
 
+    // Same backup-first rotation protocol as the Node runtime; every mutation
+    // goes through owned, no-follow primitives pinned to the parent directory
+    // so a leaf or directory swapped mid-rotation fails closed instead of
+    // redirecting a rename or unlink.
+    //
+    // A non-regular leaf at the journal location (a planted or legacy link)
+    // can never be valid journal content. Unlinking it up front preserves the
+    // Node-runtime behavior of replacing it with a regular file, and the
+    // unlink itself is content-safe by construction.
+    if let Ok(metadata) = fs::symlink_metadata(path) {
+        if !metadata.file_type().is_file() {
+            deltamod_tools_runtime::remove_owned_leaf(parent, Path::new(name))
+                .map_err(|error| io::Error::other(error.to_string()))?;
+        }
+    }
     if !json_object_exists(path)? && json_object_exists(&backup)? {
-        fs::rename(&backup, path)?;
+        owned_json_rename(parent, backup_name, name)?;
         sync_json_parent(path)?;
     }
 
     if !json_object_exists(path)? {
-        if let Err(error) = fs::rename(&temp_path, path) {
-            let _ = fs::remove_file(&temp_path);
+        if let Err(error) = owned_json_rename(parent, temp_name, name) {
+            let _ = owned_json_remove(parent, temp_name);
             return Err(error);
         }
         if let Err(error) = sync_json_parent(path) {
-            let _ = fs::remove_file(path);
+            let _ = owned_json_remove(parent, name);
             return Err(error);
         }
         return Ok(());
     }
 
     if json_object_exists(&backup)? {
-        fs::remove_file(&backup)?;
+        owned_json_remove(parent, backup_name)?;
     }
-    fs::rename(path, &backup)?;
+    owned_json_rename(parent, name, backup_name)?;
     if let Err(error) = sync_json_parent(path) {
-        let _ = fs::rename(&backup, path);
-        let _ = fs::remove_file(&temp_path);
+        let _ = owned_json_rename(parent, backup_name, name);
+        let _ = owned_json_remove(parent, temp_name);
         return Err(error);
     }
-    if let Err(error) = fs::rename(&temp_path, path) {
-        let _ = fs::rename(&backup, path);
-        let _ = fs::remove_file(&temp_path);
+    if let Err(error) = owned_json_rename(parent, temp_name, name) {
+        let _ = owned_json_rename(parent, backup_name, name);
+        let _ = owned_json_remove(parent, temp_name);
         return Err(error);
     }
 
     if sync_json_parent(path).is_ok() {
-        let _ = fs::remove_file(&backup);
+        let _ = owned_json_remove(parent, backup_name);
         let _ = sync_json_parent(path);
     }
     Ok(())
