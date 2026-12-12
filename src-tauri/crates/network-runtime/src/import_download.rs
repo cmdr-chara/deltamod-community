@@ -280,7 +280,9 @@ pub(super) async fn receive_download<F: FnMut(ProgressEnvelope)>(
     }
     let temporary = NamedTempFile::new()?;
     let path = temporary.path().to_path_buf();
-    let mut output = tokio::fs::File::from_std(temporary.reopen()?);
+    // Clone the already-open descriptor instead of reopening the temporary
+    // path in the shared system temporary directory.
+    let mut output = tokio::fs::File::from_std(temporary.as_file().try_clone()?);
     let mut stream = response.bytes_stream();
     let mut completed = 0_u64;
     let mut last_progress = None::<Instant>;
