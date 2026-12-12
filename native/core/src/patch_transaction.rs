@@ -254,6 +254,16 @@ fn rename_noreplace_in_root(root: &Path, from: &Path, to: &Path) -> Result<(), T
     rename_noreplace_within(root, from_relative, to_relative)
 }
 
+fn rename_noreplace_same_parent(from: &Path, to: &Path) -> Result<(), TransactionError> {
+    let parent = from.parent().ok_or(TransactionError::Invalid)?;
+    if to.parent() != Some(parent) {
+        return Err(TransactionError::Invalid);
+    }
+    let from_name = from.file_name().ok_or(TransactionError::Invalid)?;
+    let to_name = to.file_name().ok_or(TransactionError::Invalid)?;
+    rename_noreplace_within(parent, Path::new(from_name), Path::new(to_name))
+}
+
 fn valid_transaction_id(value: &str) -> bool {
     let Some((timestamp, process)) = value.split_once('-') else {
         return false;
@@ -633,7 +643,7 @@ pub fn load_journal(path: &Path) -> Result<Option<Journal>, TransactionError> {
             return Ok(None);
         }
         journal_path_snapshot(&backup)?;
-        fs::rename(&backup, path)?;
+        rename_noreplace_same_parent(&backup, path)?;
         sync_parent(path)?;
     }
     let journal = read_journal_file(path)?;
@@ -662,12 +672,12 @@ pub fn write_journal(path: &Path, journal: &Journal) -> Result<(), TransactionEr
 
     if !object_exists(path)? && object_exists(&backup)? {
         journal_path_snapshot(&backup)?;
-        fs::rename(&backup, path)?;
+        rename_noreplace_same_parent(&backup, path)?;
         sync_parent(path)?;
     }
 
     if !object_exists(path)? {
-        fs::rename(&temp, path)?;
+        rename_noreplace_same_parent(&temp, path)?;
         if let Err(error) = sync_parent(path) {
             let _ = fs::remove_file(path);
             let _ = fs::remove_file(&temp);
@@ -680,16 +690,16 @@ pub fn write_journal(path: &Path, journal: &Journal) -> Result<(), TransactionEr
         fs::remove_file(&backup)?;
     }
     journal_path_snapshot(path)?;
-    fs::rename(path, &backup)?;
+    rename_noreplace_same_parent(path, &backup)?;
     if let Err(error) = sync_parent(path) {
-        let _ = fs::rename(&backup, path);
+        let _ = rename_noreplace_same_parent(&backup, path);
         let _ = fs::remove_file(&temp);
         return Err(error);
     }
-    if let Err(error) = fs::rename(&temp, path) {
-        let _ = fs::rename(&backup, path);
+    if let Err(error) = rename_noreplace_same_parent(&temp, path) {
+        let _ = rename_noreplace_same_parent(&backup, path);
         let _ = fs::remove_file(&temp);
-        return Err(TransactionError::Io(error));
+        return Err(error);
     }
 
     // Once the new primary exists, an fsync failure is no longer a failed

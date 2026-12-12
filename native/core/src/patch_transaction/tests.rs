@@ -507,6 +507,22 @@ fn linked_primary_journal_is_invalid_not_missing() {
     any(target_os = "linux", target_os = "android", target_vendor = "apple")
 ))]
 #[test]
+fn journal_renames_never_replace_existing_target() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("source");
+    let target = root.path().join("target");
+    fs::write(&source, b"source").unwrap();
+    fs::write(&target, b"target").unwrap();
+
+    assert!(rename_noreplace_same_parent(&source, &target).is_err());
+    assert_eq!(fs::read(&target).unwrap(), b"target");
+    assert_eq!(fs::read(&source).unwrap(), b"source");
+    fs::remove_file(&target).unwrap();
+    rename_noreplace_same_parent(&source, &target).unwrap();
+    assert_eq!(fs::read(&target).unwrap(), b"source");
+}
+
+#[test]
 fn transaction_renames_never_replace_existing_target() {
     let root = tempfile::tempdir().unwrap();
     fs::create_dir_all(root.path().join("backup/nested")).unwrap();
