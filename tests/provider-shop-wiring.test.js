@@ -6,7 +6,9 @@ const { join } = require('node:path');
 const { describe, expect, it } = globalThis;
 
 const root = join(__dirname, '..');
-const shell = readFileSync(join(root, 'src-tauri', 'src', 'channels', 'mods.rs'), 'utf8');
+const shell = ['mods.rs', 'mods/cache.rs', 'mods/catalog.rs']
+    .map((file) => readFileSync(join(root, 'src-tauri', 'src', 'channels', file), 'utf8'))
+    .join('\n');
 const renderer = readFileSync(
     join(root, 'web', 'views', 'gamebanana-browse', 'index.js'),
     'utf8'
