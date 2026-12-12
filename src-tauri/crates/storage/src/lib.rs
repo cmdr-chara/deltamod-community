@@ -66,7 +66,26 @@ impl FaultIo for StdFaultIo {
         file.sync_all().map_err(Into::into)
     }
     fn replace(&self, from: &Path, to: &Path) -> Result<(), StorageError> {
-        fs::rename(from, to).map_err(Into::into)
+        if from.parent() != to.parent() {
+            return Err(StorageError::InvalidPath(
+                "atomic replacement crosses a directory boundary".into(),
+            ));
+        }
+        let parent = from
+            .parent()
+            .ok_or_else(|| StorageError::InvalidPath("missing replacement parent".into()))?;
+        let from_name = from
+            .file_name()
+            .ok_or_else(|| StorageError::InvalidPath("missing replacement source".into()))?;
+        let to_name = to
+            .file_name()
+            .ok_or_else(|| StorageError::InvalidPath("missing replacement target".into()))?;
+        deltamod_tools_runtime::rename_owned_file_replace(
+            parent,
+            Path::new(from_name),
+            Path::new(to_name),
+        )
+        .map_err(StorageError::UnsafeFile)
     }
     fn sync_parent(&self, parent: &Path) -> Result<(), StorageError> {
         // Directory fsync is not portable on Windows. Best effort is deliberate.
@@ -242,7 +261,9 @@ fn stage_file<I: FaultIo>(
     drop(file);
     let result = result.and_then(|_| publish());
     if result.is_err() {
-        let _ = fs::remove_file(temp);
+        if let (Some(parent), Some(name)) = (temp.parent(), temp.file_name()) {
+            let _ = deltamod_tools_runtime::remove_owned_file(parent, Path::new(name));
+        }
     }
     result
 }
