@@ -305,6 +305,20 @@ describe('profile inspection and import', () => {
         expect(fs.readFileSync(path.join(destinationPackage, 'loose.txt'), 'utf8')).toBe('community loose metadata');
     });
 
+    it('rejects a traversal operation identifier before touching the filesystem', async () => {
+        const appData = makeDirectory('deltamod-operation-id');
+        const source = createOfficialProfile(appData);
+        const destination = path.join(appData, 'Deltamod Community');
+
+        await expect(importProfile({
+            sourceRoot: source,
+            destinationRoot: destination,
+            operationId: '../escape'
+        })).rejects.toMatchObject({ code: 'INVALID_MIGRATION_OPERATION' });
+        expect(fs.existsSync(destination)).toBe(false);
+        expect(fs.readdirSync(appData)).toEqual(['deltamod']);
+    });
+
     it('rolls back Community files when cancelled', async () => {
         const appData = makeDirectory('deltamod-cancel');
         const source = createOfficialProfile(appData);

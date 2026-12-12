@@ -41,6 +41,10 @@ function isAllowedTopLevel(name) {
         || name === 'customThemes';
 }
 
+function validOperationId(value) {
+    return typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
+}
+
 function checkCancelled(signal) {
     if (signal?.aborted) {
         throw new ProfileMigrationError('IMPORT_CANCELLED', 'The Deltamod profile import was cancelled.');
@@ -851,6 +855,12 @@ async function importProfile(options) {
     }
 
     const operationId = options.operationId || crypto.randomUUID();
+    if (!validOperationId(operationId)) {
+        throw new ProfileMigrationError(
+            'INVALID_MIGRATION_OPERATION',
+            'The profile import operation identifier is invalid.'
+        );
+    }
     const stagingRoot = path.join(path.dirname(destinationRoot), `.deltamod-community-import-${operationId}`);
     const stagedProfile = path.join(stagingRoot, 'profile');
     const createdPaths = [];
