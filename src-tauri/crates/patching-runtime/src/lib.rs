@@ -442,9 +442,6 @@ fn backup_target(
     journal_path: &Path,
     journal: &mut Journal,
 ) -> Result<(), Error> {
-    if let Some(parent) = patch.target.parent() {
-        fs::create_dir_all(parent)?;
-    }
     backup(
         &plan.game_root,
         journal_path,
