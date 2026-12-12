@@ -1,3 +1,8 @@
+use super::retention::{
+    decode_generation, generation_retention_entry, generation_retention_protected,
+    operation_history_entry, operation_referenced, pending_matches_entry, remove_operation_bundle,
+    retention_snapshot_from_state,
+};
 use super::*;
 
 impl DurableLifecycleStore {

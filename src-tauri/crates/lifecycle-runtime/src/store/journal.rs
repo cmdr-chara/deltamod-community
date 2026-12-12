@@ -1,3 +1,4 @@
+use super::retention::release_generation_protection;
 use super::*;
 
 impl DurableLifecycleStore {
