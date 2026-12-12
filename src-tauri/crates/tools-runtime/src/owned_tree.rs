@@ -378,11 +378,21 @@ mod platform {
                 .directory()
                 .rename_child_noreplace(&source_name, &target_name)
                 .map_err(error)
-        } else if require_directory {
-            // Windows directory renames do not replace an existing directory.
-            fs::rename(source_parent.join(source_name), target).map_err(Into::into)
         } else {
-            Err(SecurePathError::Unsupported)
+            // Cross-parent moves go through NtSetInformationFile with the pinned
+            // destination directory as RootDirectory. Both ancestor chains stay
+            // pinned without delete sharing for the whole operation, the moving
+            // node is opened relative to its pinned parent, and the rename never
+            // follows reparse points nor replaces an existing destination.
+            let kind = if require_directory { Some(true) } else { None };
+            deltamod_windows_cross_rename::rename_across_directories_noreplace(
+                &source_parent,
+                &source_name,
+                &target_parent,
+                &target_name,
+                kind,
+            )
+            .map_err(|rename_error| io::Error::other(rename_error.to_string()).into())
         }
     }
     pub(super) fn rename(root: &Path, from: &Path, to: &Path) -> Result<(), SecurePathError> {

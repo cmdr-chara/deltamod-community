@@ -29,6 +29,7 @@ members = [
     "crates/provider-platform",
     "crates/theme-recipes",
     "crates/theme-recipes-runtime",
+    "crates/windows-cross-rename",
     "crates/windows-taskbar-icon",
 ]
 resolver = "2"

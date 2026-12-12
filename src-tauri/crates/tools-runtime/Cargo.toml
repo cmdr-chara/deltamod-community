@@ -12,6 +12,7 @@ thiserror = "2"
 
 [target.'cfg(windows)'.dependencies]
 fence-windows = "0.1.0-alpha.2"
+deltamod-windows-cross-rename = { path = "../windows-cross-rename" }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs", "process"] }

@@ -1,0 +1,18 @@
+[package]
+name = "deltamod-windows-cross-rename"
+version = "0.1.0"
+edition = "2021"
+license = "EUPL-1.2"
+description = "Handle-relative cross-directory rename for Windows mutation transactions"
+publish = false
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Wdk_Foundation",
+    "Wdk_Storage_FileSystem",
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+] }
+

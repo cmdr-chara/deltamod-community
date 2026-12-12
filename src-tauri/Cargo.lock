@@ -1180,6 +1180,7 @@ dependencies = [
 name = "deltamod-tools-runtime"
 version = "0.1.0"
 dependencies = [
+ "deltamod-windows-cross-rename",
  "fence-windows",
  "hex",
  "rustix",
@@ -1197,6 +1198,13 @@ dependencies = [
  "reqwest 0.12.28",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "deltamod-windows-cross-rename"
+version = "0.1.0"
+dependencies = [
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
