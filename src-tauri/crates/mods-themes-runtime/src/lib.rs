@@ -492,12 +492,7 @@ impl ModService {
             &mut output,
             MAX_STAGED_ARCHIVE_BYTES,
         )
-        .map_err(|e| secure_copy_at(&source, e))
-        .and_then(|_| {
-            output
-                .set_permissions(source_metadata.permissions())
-                .map_err(|e| io_at(&temp, e))
-        });
+        .map_err(|e| secure_copy_at(&source, e));
         drop(output);
         if let Err(error) = copy_result {
             let _ = fs::remove_file(&temp);
@@ -970,8 +965,21 @@ mod tests {
         let input = tempdir().unwrap();
         let archive = input.path().join("sample.modarchive");
         fs::write(&archive, b"first").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&archive, fs::Permissions::from_mode(0o4755)).unwrap();
+        }
         let staged = r.mods().stage_archive(&archive, &ValidArchive).unwrap();
         assert_eq!(fs::read(&staged).unwrap(), b"first");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&staged).unwrap().permissions().mode() & 0o7000,
+                0
+            );
+        }
 
         fs::write(&archive, b"second").unwrap();
         let staged = r.mods().stage_archive(&archive, &ValidArchive).unwrap();
