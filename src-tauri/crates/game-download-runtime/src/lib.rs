@@ -449,6 +449,10 @@ impl Runtime {
             .tempfile_in(&self.download_root)
             .map_err(|_| RuntimeError::Storage)?;
         let (file, part_path) = temporary.keep().map_err(|_| RuntimeError::Storage)?;
+        let part_name = part_path
+            .file_name()
+            .ok_or(RuntimeError::Storage)?
+            .to_os_string();
         let final_path = self
             .download_root
             .join(format!("{operation_id}.game-archive"));
@@ -465,34 +469,31 @@ impl Runtime {
         let (sha256, file_name) = match result {
             Ok(value) => value,
             Err(error) => {
-                let _ = fs::remove_file(&part_path).await;
+                remove_part_file(&self.download_root, &part_name).await;
                 return Err(error);
             }
         };
         if cancelled.checkpoint().is_err() {
-            let _ = fs::remove_file(&part_path).await;
+            remove_part_file(&self.download_root, &part_name).await;
             return Err(RuntimeError::Cancelled);
         }
-        let part_name = part_path
-            .file_name()
-            .ok_or(RuntimeError::Storage)?
-            .to_os_string();
         let final_name = final_path
             .file_name()
             .ok_or(RuntimeError::Storage)?
             .to_os_string();
         let download_root = self.download_root.clone();
+        let publish_part_name = part_name.clone();
         let published = tokio::task::spawn_blocking(move || {
             deltamod_tools_runtime::rename_owned_entry(
                 &download_root,
-                Path::new(&part_name),
+                Path::new(&publish_part_name),
                 Path::new(&final_name),
             )
         })
         .await
         .map_err(|_| RuntimeError::Storage)?;
         if published.is_err() {
-            let _ = fs::remove_file(&part_path).await;
+            remove_part_file(&self.download_root, &part_name).await;
             return Err(RuntimeError::Storage);
         }
         progress_event(
@@ -910,6 +911,18 @@ fn numeric_id(
     Ok(value)
 }
 
+/// Remove a partial download without following links or deleting hardlink
+/// victims. The tempfile was created exclusively inside the download root, but
+/// the network transfer leaves a long window in which the path can be swapped.
+async fn remove_part_file(download_root: &Path, part_name: &std::ffi::OsStr) {
+    let root = download_root.to_path_buf();
+    let name = part_name.to_os_string();
+    let _ = tokio::task::spawn_blocking(move || {
+        deltamod_tools_runtime::remove_owned_file(&root, Path::new(&name))
+    })
+    .await;
+}
+
 fn progress_event<F>(
     progress: &mut F,
     operation_id: Uuid,
@@ -1020,6 +1033,23 @@ mod tests {
             )
             .await;
         assert!(matches!(result, Err(RuntimeError::Cancelled)));
+    }
+
+    #[tokio::test]
+    async fn partial_cleanup_preserves_hardlink_victims() {
+        let root = tempfile::tempdir().unwrap();
+        let victim = root.path().join("victim");
+        std::fs::write(&victim, b"preserved").unwrap();
+        let part = root.path().join("download.part");
+        std::fs::hard_link(&victim, &part).unwrap();
+        remove_part_file(root.path(), part.file_name().unwrap()).await;
+        assert!(part.exists());
+        assert_eq!(std::fs::read(&victim).unwrap(), b"preserved");
+
+        let owned = root.path().join("owned.part");
+        std::fs::write(&owned, b"partial").unwrap();
+        remove_part_file(root.path(), owned.file_name().unwrap()).await;
+        assert!(!owned.exists());
     }
 
     #[tokio::test]
