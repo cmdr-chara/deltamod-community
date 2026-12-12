@@ -1,8 +1,11 @@
 #![forbid(unsafe_code)]
 
+mod ancestor_pins;
 mod owned_tree;
 mod process;
 mod secure_path;
+#[cfg(windows)]
+pub use ancestor_pins::{pin_mutation_ancestors, AncestorPins};
 pub use owned_tree::{
     remove_owned_directory, remove_owned_file, remove_owned_tree, rename_owned_entry,
     rename_owned_file_replace, rename_owned_tree,

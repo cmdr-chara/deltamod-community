@@ -258,40 +258,22 @@ mod platform {
 #[cfg(windows)]
 mod platform {
     use super::*;
-    use fence_windows::{DirectoryHandle, MutationRoot, NodeKind, RootHandle};
+    use fence_windows::{DirectoryHandle, MutationRoot, NodeKind};
     use std::{ffi::OsString, fs};
     fn error(e: fence_windows::WindowsError) -> SecurePathError {
         io::Error::other(e.to_string()).into()
     }
-    // Pin every ordinary parent without FILE_SHARE_DELETE. This also protects
-    // the cross-parent std rename from ancestor replacement on Windows.
+    // Pin every ordinary parent without FILE_SHARE_DELETE through the shared
+    // ancestor-pinning API. This also protects cross-parent renames from
+    // ancestor replacement on Windows.
     fn parents(
         root: &Path,
         relative: &Path,
-    ) -> Result<(Vec<RootHandle>, std::path::PathBuf, OsString), SecurePathError> {
-        let names = checked_relative_names(relative)?;
-        let mut pins = vec![RootHandle::open(root).map_err(error)?];
-        let mut path = root.to_owned();
-        for name in &names[..names.len() - 1] {
-            let child = pins
-                .last()
-                .unwrap()
-                .directory()
-                .open_named_child(name)
-                .map_err(error)?
-                .into_directory()
-                .map_err(error)?;
-            path.push(name);
-            // Keep the no-follow child open until the path-based pin is checked.
-            // RootHandle intentionally resolves its selected root, so discarding
-            // child here would leave a junction-replacement race between opens.
-            let pinned = RootHandle::open(&path).map_err(error)?;
-            if child.metadata().identity != pinned.directory().metadata().identity {
-                return Err(SecurePathError::Changed);
-            }
-            pins.push(pinned);
-        }
-        Ok((pins, path, names.last().unwrap().clone()))
+    ) -> Result<(crate::AncestorPins, std::path::PathBuf, OsString), SecurePathError> {
+        let pins = crate::pin_mutation_ancestors(root, relative)?;
+        let path = pins.parent_path().to_owned();
+        let name = pins.leaf_name().clone();
+        Ok((pins, path, name))
     }
     fn empty(
         directory: &DirectoryHandle,
@@ -328,9 +310,7 @@ mod platform {
     pub(super) fn remove_file(root: &Path, relative: &Path) -> Result<(), SecurePathError> {
         let (pins, parent, name) = parents(root, relative)?;
         let source = pins
-            .last()
-            .unwrap()
-            .directory()
+            .parent_directory()
             .open_named_child(&name)
             .map_err(error)?;
         if source.metadata().kind != NodeKind::RegularFile || source.metadata().link_count != 1 {
@@ -352,9 +332,7 @@ mod platform {
         let (source_pins, source_parent, source_name) = parents(root, from)?;
         let (_target_pins, target_parent, target_name) = parents(root, to)?;
         let source = source_pins
-            .last()
-            .unwrap()
-            .directory()
+            .parent_directory()
             .open_named_child(&source_name)
             .map_err(error)?;
         let kind = source.metadata().kind;
@@ -409,9 +387,7 @@ mod platform {
         let (source_pins, parent, source_name) = parents(root, from)?;
         let target_name = checked_relative_names(to)?.last().unwrap().clone();
         let source = source_pins
-            .last()
-            .unwrap()
-            .directory()
+            .parent_directory()
             .open_named_child(&source_name)
             .map_err(error)?;
         if source.metadata().kind != NodeKind::RegularFile || source.metadata().link_count != 1 {
