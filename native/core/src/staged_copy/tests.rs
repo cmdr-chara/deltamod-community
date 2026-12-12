@@ -33,6 +33,44 @@ fn copies_and_reports_progress() {
     assert!(!staging.exists());
 }
 
+#[cfg(unix)]
+#[test]
+fn staged_files_are_private_while_copying() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = tempdir().unwrap();
+    let source = root.path().join("source");
+    let destination = root.path().join("destination");
+    let staging = root.path().join(".destination.importing-test");
+    fs::create_dir(&source).unwrap();
+    fs::write(source.join("file"), b"content").unwrap();
+    let inventory = inspect_source_tree(&source).unwrap();
+    let mut observed_modes = Vec::new();
+
+    copy_directory_staged(
+        &inventory,
+        &destination,
+        &staging,
+        1,
+        |_, relative| {
+            observed_modes.push(
+                fs::metadata(staging.join(relative))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+            );
+            Ok(())
+        },
+        || Ok(()),
+        || false,
+    )
+    .unwrap();
+
+    assert!(!observed_modes.is_empty());
+    assert!(observed_modes.iter().all(|mode| *mode == 0o600));
+}
+
 #[test]
 fn rejects_existing_destination_and_staging() {
     let root = tempdir().unwrap();

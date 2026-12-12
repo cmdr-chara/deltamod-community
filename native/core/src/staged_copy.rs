@@ -565,9 +565,14 @@ where
     if opened_snapshot != *expected {
         return Err(StagedCopyError::SourceChanged);
     }
-    let mut output = OpenOptions::new()
-        .write(true)
-        .create_new(true)
+    let mut output_options = OpenOptions::new();
+    output_options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        output_options.mode(0o600);
+    }
+    let mut output = output_options
         .open(target)
         .map_err(StagedCopyError::CopyFailed)?;
     let mut copied = 0_u64;
