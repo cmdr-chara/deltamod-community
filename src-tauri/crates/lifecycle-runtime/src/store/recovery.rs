@@ -1,6 +1,8 @@
 use super::*;
 
 impl DurableLifecycleStore {
+    /// Returns the profile pointer atomically associated with the currently
+    /// published manifest, if the installation is profile-managed.
     pub fn active_profile(
         &self,
         installation_id: &str,
