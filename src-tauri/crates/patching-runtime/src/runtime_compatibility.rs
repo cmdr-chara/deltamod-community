@@ -40,7 +40,7 @@ fn copy_exclusive_verified(
         let mode = fs::symlink_metadata(source_root.join(relative_source))?
             .permissions()
             .mode()
-            & 0o7777;
+            & 0o777;
         fs::set_permissions(target, fs::Permissions::from_mode(mode))?;
     }
     Ok(copied)

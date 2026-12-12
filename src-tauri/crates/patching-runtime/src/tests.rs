@@ -536,6 +536,11 @@ fn direct_patch_is_journaled_and_restorable() {
     fs::create_dir_all(&packet).unwrap();
     fs::write(game.join("data.win"), b"original").unwrap();
     fs::write(packet.join("new.bin"), b"patched").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(packet.join("new.bin"), fs::Permissions::from_mode(0o4755)).unwrap();
+    }
     fs::write(packet.join("__deltaID.json"), r#"{"uniqueId":"id"}"#).unwrap();
     fs::write(packet.join("meta.toml"), "[metadata]\nname='Test'\n").unwrap();
     fs::write(
@@ -565,6 +570,18 @@ fn direct_patch_is_journaled_and_restorable() {
             .patched
     );
     assert_eq!(fs::read(game.join("data.win")).unwrap(), b"patched");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(game.join("data.win"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o7777,
+            0o755
+        );
+    }
     assert!(game.join(JOURNAL_NAME).is_file());
     runtime.restore().unwrap();
     assert_eq!(fs::read(game.join("data.win")).unwrap(), b"original");
