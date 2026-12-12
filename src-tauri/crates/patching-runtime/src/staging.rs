@@ -447,7 +447,15 @@ impl StagedPatchSet {
         let workspace = self.workspace.path().to_owned();
         let mut operation_directories = Vec::with_capacity(self.artifacts.len());
         for artifact in &self.artifacts {
-            fs::remove_file(&artifact.path).map_err(StagingError::io)?;
+            let relative = artifact.path.strip_prefix(&workspace).map_err(|_| {
+                StagingError::new(
+                    StagingErrorCode::WorkspaceChanged,
+                    Some(PatchMechanism::Internal),
+                )
+            })?;
+            deltamod_tools_runtime::remove_owned_file(&workspace, relative).map_err(|error| {
+                StagingError::from_secure(error, StagingErrorCode::WorkspaceChanged)
+            })?;
             fs::remove_dir(&artifact.output_directory).map_err(StagingError::io)?;
             let operation = artifact
                 .output_directory

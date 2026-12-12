@@ -1,6 +1,5 @@
 use super::{ImportError, Manifest};
 use deltamod_tools_runtime::{read_relative_regular_file, SecurePathError};
-use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
 
@@ -107,7 +106,6 @@ pub(super) fn normalize_legacy_manifest(root: &Path, max_bytes: u64) -> Result<(
     } else {
         return Ok(());
     };
-    let source_path = root.join(source_name);
     let text = std::str::from_utf8(&bytes)
         .map_err(|_| ImportError::Manifest("legacy meta.json is not UTF-8"))?;
     let mut value = serde_json::from_str::<serde_json::Value>(text)
@@ -153,7 +151,8 @@ pub(super) fn normalize_legacy_manifest(root: &Path, max_bytes: u64) -> Result<(
     output
         .persist_noclobber(&toml_path)
         .map_err(|error| error.error)?;
-    fs::remove_file(source_path)?;
+    deltamod_tools_runtime::remove_owned_file(root, Path::new(source_name))
+        .map_err(|error| ImportError::Io(io::Error::other(error)))?;
     if !icon_path.exists() && wrapper_icon_path.exists() {
         rename_wrapper_icon(root)?;
     }
