@@ -44,6 +44,14 @@ describe('native patch transaction worker', () => {
         expect(fs.existsSync(path.join(data.game, '.deltamod-community-patch-journal.json'))).toBe(false);
     });
 
+    it('creates missing target parents for new backup targets', () => {
+        const data = fixture();
+        expect(run({ action: 'backup', game_root: data.game, journal: journal(), target: 'data/nested/created.txt' })).toEqual({ ok: true });
+        expect(fs.statSync(path.join(data.game, 'data', 'nested')).isDirectory()).toBe(true);
+        const saved = JSON.parse(fs.readFileSync(path.join(data.game, '.deltamod-community-patch-journal.json')));
+        expect(saved.operations).toEqual([{ type: 'remove', target: 'data/nested/created.txt', state: 'applied' }]);
+    });
+
     it('normalizes encoded backup targets before journaling and restore', () => {
         const data = fixture();
         expect(run({ action: 'backup', game_root: data.game, journal: journal(), target: 'data%2ftarget.txt' })).toEqual({ ok: true });

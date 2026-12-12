@@ -70,6 +70,40 @@ fn relative(root: &Path, value: &str) -> Result<PathBuf, TransactionError> {
     Ok(result)
 }
 
+fn create_missing_parents(root: &Path, relative: &Path) -> Result<(), TransactionError> {
+    let canonical_root = fs::canonicalize(root)?;
+    let mut current = root.to_path_buf();
+    for component in relative.components() {
+        current.push(component.as_os_str());
+        let metadata = match fs::symlink_metadata(&current) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                if let Err(error) = fs::create_dir(&current) {
+                    if error.kind() != io::ErrorKind::AlreadyExists {
+                        return Err(TransactionError::Io(error));
+                    }
+                }
+                fs::symlink_metadata(&current).map_err(TransactionError::Io)?
+            }
+            Err(error) => return Err(TransactionError::Io(error)),
+        };
+        if metadata.file_type().is_symlink() || !metadata.is_dir() || is_reparse_point(&metadata) {
+            return Err(TransactionError::Invalid);
+        }
+        let canonical = fs::canonicalize(&current).map_err(|error| {
+            if error.kind() == io::ErrorKind::NotFound {
+                TransactionError::Invalid
+            } else {
+                TransactionError::Io(error)
+            }
+        })?;
+        if !canonical.starts_with(&canonical_root) {
+            return Err(TransactionError::Invalid);
+        }
+    }
+    Ok(())
+}
+
 fn regular(path: &Path) -> Result<fs::Metadata, TransactionError> {
     let metadata = fs::symlink_metadata(path).map_err(TransactionError::Io)?;
     if metadata.file_type().is_symlink() || !metadata.is_file() {
@@ -551,6 +585,9 @@ pub fn backup(
     let target_relative = normalized_relative(target_name)?;
     let target = game_root.join(&target_relative);
     let target_name = normalized_relative_name(&target_relative);
+    if let Some(parent) = target_relative.parent() {
+        create_missing_parents(game_root, parent)?;
+    }
     let backup_root = relative(
         game_root,
         &format!(
@@ -590,9 +627,12 @@ pub fn backup(
     };
     journal.operations.push(operation);
     validate(journal, game_root)?;
+    let mut backup_parent_relative =
+        PathBuf::from(".deltamod-community-patch-backups").join(&journal.transaction_id);
     if let Some(parent) = target_relative.parent() {
-        fs::create_dir_all(backup_root.join(parent))?;
+        backup_parent_relative.push(parent);
     }
+    create_missing_parents(game_root, &backup_parent_relative)?;
     write_journal(journal_path, journal)?;
     if target_exists {
         let backup = backup_root.join(&target_relative);
@@ -877,6 +917,67 @@ mod tests {
 
         restore(&game, &journal_path, &mut journal).unwrap();
         assert_eq!(fs::read(game.join("data/target.txt")).unwrap(), b"original");
+    }
+
+    #[test]
+    fn backup_creates_missing_target_parents_for_new_files() {
+        let root = tempfile::tempdir().unwrap();
+        let game = root.path().join("game");
+        fs::create_dir_all(&game).unwrap();
+        let journal_path = game.join(".deltamod-community-patch-journal.json");
+        let mut journal = Journal {
+            schema_version: 1,
+            transaction_id: "1-1".into(),
+            state: "patching".into(),
+            started_at: None,
+            completed_at: None,
+            operations: Vec::new(),
+        };
+
+        backup(
+            &game,
+            &journal_path,
+            &mut journal,
+            "data/nested/created.txt",
+        )
+        .unwrap();
+
+        assert!(game.join("data/nested").is_dir());
+        assert_eq!(journal.operations.len(), 1);
+        assert_eq!(journal.operations[0].kind, "remove");
+        assert_eq!(journal.operations[0].target, "data/nested/created.txt");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn backup_parent_creation_rejects_symlink_escape_before_creating_directories() {
+        let root = tempfile::tempdir().unwrap();
+        let game = root.path().join("game");
+        let outside = root.path().join("outside");
+        fs::create_dir_all(&game).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, game.join("linked")).unwrap();
+        let journal_path = game.join(".deltamod-community-patch-journal.json");
+        let mut journal = Journal {
+            schema_version: 1,
+            transaction_id: "1-1".into(),
+            state: "patching".into(),
+            started_at: None,
+            completed_at: None,
+            operations: Vec::new(),
+        };
+
+        assert!(matches!(
+            backup(
+                &game,
+                &journal_path,
+                &mut journal,
+                "linked/newdir/created.txt",
+            ),
+            Err(TransactionError::Invalid)
+        ));
+        assert!(!outside.join("newdir").exists());
+        assert!(journal.operations.is_empty());
     }
 
     #[test]

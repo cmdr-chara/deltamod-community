@@ -844,6 +844,18 @@ describe('patch planning', () => {
         expect(fs.readFileSync(target, 'utf8')).toBe('original');
     });
 
+    it('creates missing nested target parents for new direct patches', async () => {
+        const data = fixture();
+        fs.writeFileSync(path.join(data.mod, 'modding.xml'), '<root><patch type="override" patch="files/replacement.txt" to="data/nested/created.txt"/></root>');
+
+        const result = await startGamePatch(data.game, data.mods, ['example-id'], null, null, {});
+
+        expect(result.patched).toBe(true);
+        expect(fs.readFileSync(path.join(data.game, 'data', 'nested', 'created.txt'), 'utf8')).toBe('replacement');
+        restore(data.game);
+        expect(fs.existsSync(path.join(data.game, 'data', 'nested', 'created.txt'))).toBe(false);
+    });
+
     it('rejects oversized UndertaleModCli output and restores the target', async () => {
         const data = fixture();
         const gameData = path.join(data.game, 'data.win');

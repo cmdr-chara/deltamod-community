@@ -6,7 +6,7 @@ const { spawn, spawnSync } = require('child_process');
 const TOML = require('js-toml');
 const XML = require('xml-js');
 const console = require('./Console');
-const { resolveWithin, validateRelativePath } = require('./security/PathSecurity');
+const { isWithin, resolveWithin, validateRelativePath } = require('./security/PathSecurity');
 const { validatePatchPlanNative } = require('./security/NativePatchPlanValidation');
 const { invoke: invokePatchTransaction, invokeSync: invokePatchTransactionSync } = require('./security/NativePatchTransaction');
 const { readJsonSync } = require('./storage/AtomicStore');
@@ -210,6 +210,36 @@ function assertNoLinkedPathComponents(root, candidate, description) {
         }
         if (stat.isSymbolicLink()) {
             throw new Error(`${description} contains a link or reparse point.`);
+        }
+    }
+}
+
+function createDirectoriesWithin(root, candidate, description) {
+    const normalized = validateRelativePath(candidate);
+    if (normalized === '.') return;
+    const rootPath = path.resolve(root);
+    const realRoot = fs.realpathSync.native(rootPath);
+    let current = rootPath;
+    for (const segment of normalized.split(path.sep)) {
+        current = path.join(current, segment);
+        let stat;
+        try {
+            stat = fs.lstatSync(current);
+        } catch (error) {
+            if (error.code !== 'ENOENT') throw error;
+            try {
+                fs.mkdirSync(current);
+            } catch (mkdirError) {
+                if (mkdirError.code !== 'EEXIST') throw mkdirError;
+            }
+            stat = fs.lstatSync(current);
+        }
+        if (!stat.isDirectory() || stat.isSymbolicLink()) {
+            throw new Error(`${description} contains a link or reparse point.`);
+        }
+        const realCurrent = fs.realpathSync.native(current);
+        if (!isWithin(realRoot, realCurrent, true)) {
+            throw new Error(`${description} escapes its root through a link or reparse point.`);
         }
     }
 }
@@ -896,11 +926,15 @@ function backupTargetFallback(target, journal, gamePath) {
     validateRecoveryJournal(journal, gameRoot);
     const targetRelative = path.relative(gameRoot, target);
     const backupRoot = resolveWithin(gameRoot, path.join(BACKUP_DIRECTORY_NAME, journal.transactionId));
-    fs.mkdirSync(path.dirname(target), { recursive: true });
+    createDirectoriesWithin(gameRoot, path.dirname(targetRelative), 'Patch target path');
     if (lstatOrNull(target)) {
         assertTransactionRegularFile(target);
         const backup = resolveWithin(backupRoot, targetRelative);
-        fs.mkdirSync(path.dirname(backup), { recursive: true });
+        createDirectoriesWithin(
+            gameRoot,
+            path.join(BACKUP_DIRECTORY_NAME, journal.transactionId, path.dirname(targetRelative)),
+            'Transaction backup path'
+        );
         if (lstatOrNull(backup)) throw new Error(`A transaction backup already exists for ${targetRelative}.`);
         const operation = { type: 'restore', target: targetRelative, backup: targetRelative, state: 'pending' };
         journal.operations.push(operation);
