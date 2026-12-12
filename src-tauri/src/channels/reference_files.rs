@@ -120,7 +120,7 @@ fn choose<D: DialogBackend>(
             chapter_layout_dir,
             || false,
         ) {
-            let _ = fs::remove_dir_all(&destination);
+            remove_reference_child(&destination);
             return Err(error.to_string());
         }
         Some(destination)
@@ -139,7 +139,7 @@ fn choose<D: DialogBackend>(
         publish(&source, &found, &root, state)
     };
     if let Some(dir) = extracted {
-        let _ = fs::remove_dir_all(dir);
+        remove_reference_child(&dir);
     }
     result
 }
@@ -180,12 +180,18 @@ fn publish(
     let staging = parent.join(format!(".reference-{}", uuid::Uuid::new_v4()));
     let result = stage_and_publish(source, found, &staging, root);
     if result.is_err() {
-        let _ = fs::remove_dir_all(staging);
+        remove_reference_child(&staging);
     }
     result?;
     let mut response = status(state);
     response["ok"] = json!(true);
     Ok(response)
+}
+
+fn remove_reference_child(path: &Path) {
+    if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+        let _ = deltamod_tools_runtime::remove_owned_tree(parent, Path::new(name));
+    }
 }
 
 fn rename_reference_tree(source: &Path, destination: &Path) -> Result<(), String> {
@@ -234,7 +240,7 @@ fn stage_and_publish(
             let _ = rename_reference_tree(&retired, root);
             return Err(error::internal());
         }
-        let _ = fs::remove_dir_all(retired);
+        remove_reference_child(&retired);
     } else {
         rename_reference_tree(staging, root)?;
     }
