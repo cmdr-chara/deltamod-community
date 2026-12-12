@@ -877,6 +877,10 @@ fn replacing_a_mod_preserves_its_identity() {
         fs::read(second.destination.join("__deltaID.json")).unwrap(),
         original
     );
+    assert!(fs::read_dir(packets.path()).unwrap().all(|entry| {
+        let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+        !name.starts_with(".mod-replace-") && !name.starts_with(".mod-backup-")
+    }));
 }
 
 #[cfg(unix)]
@@ -918,7 +922,7 @@ fn replacing_a_mod_rejects_hardlinked_existing_identity() {
 fn cleanup_failure_after_replace_does_not_report_commit_failure() {
     let root = tempfile::tempdir().unwrap();
     let destination = root.path().join("installed");
-    let source = root.path().join("replacement");
+    let source = root.path().join(".mod-commit-replacement");
     fs::create_dir(&destination).unwrap();
     fs::create_dir(&source).unwrap();
     fs::write(destination.join("value"), b"old").unwrap();
@@ -930,6 +934,138 @@ fn cleanup_failure_after_replace_does_not_report_commit_failure() {
     .unwrap();
 
     assert_eq!(fs::read(destination.join("value")).unwrap(), b"new");
+    let journal = fs::read_dir(root.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with(".mod-replace-"))
+        })
+        .expect("cleanup failure must retain the replacement journal");
+    assert_eq!(recover_interrupted_mod_commits(root.path()).unwrap(), 1);
+    assert!(!journal.exists());
+    assert!(fs::read_dir(root.path()).unwrap().all(|entry| !entry
+        .unwrap()
+        .file_name()
+        .to_string_lossy()
+        .starts_with(".mod-backup-")));
+}
+
+fn commit_journal_fixture(
+    root: &Path,
+    destination: &str,
+    backup: &str,
+    source: &str,
+) -> std::path::PathBuf {
+    let journal = root.join(".mod-replace-test.json");
+    fs::write(
+        &journal,
+        serde_json::to_vec(&serde_json::json!({
+            "schemaVersion": 1,
+            "destination": destination,
+            "backup": backup,
+            "source": source,
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    journal
+}
+
+#[test]
+fn recovery_restores_original_when_replacement_was_not_published() {
+    let root = tempfile::tempdir().unwrap();
+    let destination = root.path().join("example.safe");
+    let backup = root.path().join(".mod-backup-test");
+    let source = root.path().join(".mod-commit-test");
+    fs::create_dir(&backup).unwrap();
+    fs::create_dir(&source).unwrap();
+    fs::write(backup.join("value"), b"old").unwrap();
+    fs::write(source.join("value"), b"new").unwrap();
+    let journal = commit_journal_fixture(
+        root.path(),
+        "example.safe",
+        ".mod-backup-test",
+        ".mod-commit-test",
+    );
+
+    assert_eq!(recover_interrupted_mod_commits(root.path()).unwrap(), 1);
+    assert_eq!(fs::read(destination.join("value")).unwrap(), b"old");
+    assert!(!backup.exists());
+    assert!(!source.exists());
+    assert!(!journal.exists());
+}
+
+#[test]
+fn recovery_retains_replacement_when_publication_completed() {
+    let root = tempfile::tempdir().unwrap();
+    let destination = root.path().join("example.safe");
+    let backup = root.path().join(".mod-backup-test");
+    fs::create_dir(&destination).unwrap();
+    fs::create_dir(&backup).unwrap();
+    fs::write(destination.join("value"), b"new").unwrap();
+    fs::write(backup.join("value"), b"old").unwrap();
+    let journal = commit_journal_fixture(
+        root.path(),
+        "example.safe",
+        ".mod-backup-test",
+        ".mod-commit-test",
+    );
+
+    assert_eq!(recover_interrupted_mod_commits(root.path()).unwrap(), 1);
+    assert_eq!(fs::read(destination.join("value")).unwrap(), b"new");
+    assert!(!backup.exists());
+    assert!(!journal.exists());
+}
+
+#[test]
+fn recovery_discards_staging_when_original_was_never_moved() {
+    let root = tempfile::tempdir().unwrap();
+    let destination = root.path().join("example.safe");
+    let source = root.path().join(".mod-commit-test");
+    fs::create_dir(&destination).unwrap();
+    fs::create_dir(&source).unwrap();
+    fs::write(destination.join("value"), b"old").unwrap();
+    fs::write(source.join("value"), b"new").unwrap();
+    let journal = commit_journal_fixture(
+        root.path(),
+        "example.safe",
+        ".mod-backup-test",
+        ".mod-commit-test",
+    );
+
+    assert_eq!(recover_interrupted_mod_commits(root.path()).unwrap(), 1);
+    assert_eq!(fs::read(destination.join("value")).unwrap(), b"old");
+    assert!(!source.exists());
+    assert!(!journal.exists());
+}
+
+#[test]
+fn recovery_leaves_inconsistent_or_invalid_journals_untouched() {
+    let root = tempfile::tempdir().unwrap();
+    let journal = commit_journal_fixture(
+        root.path(),
+        "example.safe",
+        ".mod-backup-test",
+        ".mod-commit-test",
+    );
+    assert_eq!(recover_interrupted_mod_commits(root.path()).unwrap(), 0);
+    assert!(journal.exists());
+
+    fs::write(
+        &journal,
+        serde_json::to_vec(&serde_json::json!({
+            "schemaVersion": 1,
+            "destination": "../outside",
+            "backup": ".mod-backup-test",
+            "source": ".mod-commit-test",
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(recover_interrupted_mod_commits(root.path()).unwrap(), 0);
+    assert!(journal.exists());
 }
 
 #[test]

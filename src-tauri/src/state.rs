@@ -272,6 +272,9 @@ impl AppState {
         let app = resource_dir;
         let packet_dir = data_root.root.join("packets");
         fs::create_dir_all(&packet_dir).map_err(|_| "state root unavailable")?;
+        // Replacement journals are idempotent; inconsistent entries stay
+        // untouched rather than making application startup unavailable.
+        let _ = deltamod_archive_import_runtime::recover_interrupted_mod_commits(&packet_dir);
         let packet_roots: HashMap<String, PathBuf> = fs::read_dir(&packet_dir)
             .map_err(|_| "state root unavailable")?
             .filter_map(Result::ok)
