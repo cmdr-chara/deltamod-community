@@ -268,7 +268,7 @@ fn valid_sha256(value: &str) -> bool {
 fn normalized_hash_key(relative: &Path, platform: PatchPlatform) -> String {
     let value = relative.to_string_lossy().replace('\\', "/");
     if platform == PatchPlatform::Win32 {
-        value.to_ascii_lowercase()
+        value.to_lowercase()
     } else {
         value
     }

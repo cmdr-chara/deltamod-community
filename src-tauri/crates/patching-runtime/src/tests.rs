@@ -93,6 +93,18 @@ fn checked_relative_matches_shared_path_contract() {
 }
 
 #[test]
+fn windows_hash_cache_keys_match_node_unicode_lowercase() {
+    assert_eq!(
+        normalized_hash_key(Path::new("ÄŒWIN/İΣΣ.WIN"), PatchPlatform::Win32),
+        "äœwin/i̇σσ.win"
+    );
+    assert_eq!(
+        normalized_hash_key(Path::new("Data.WIN"), PatchPlatform::Linux),
+        "Data.WIN"
+    );
+}
+
+#[test]
 fn platform_mapping_matches_node_contract() {
     let mac = PlatformDefinition {
         data_files: vec!["game.ios".into()],
