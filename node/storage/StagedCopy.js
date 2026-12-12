@@ -19,6 +19,21 @@ class StagedCopyError extends Error {
     }
 }
 
+function validOperationId(value) {
+    return typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
+}
+
+function safeInteger(value) {
+    return Number.isSafeInteger(value) && value >= 0;
+}
+
+function invalidCopyArguments() {
+    return new StagedCopyError(
+        'INVALID_COPY_ARGUMENTS',
+        'The staged copy arguments are invalid.'
+    );
+}
+
 function checkCancelled(signal) {
     if (signal?.aborted) {
         throw new StagedCopyError('COPY_CANCELLED', 'The import was cancelled.');
@@ -359,6 +374,14 @@ async function copyFileWithProgress(source, destination, context) {
 
 async function copyDirectoryAtomic(options) {
     const destination = path.resolve(options.destination);
+    const operationId = options.operationId || crypto.randomUUID();
+    const retries = Math.max(1, options.retries ?? 3);
+    const availableBytes = options.availableBytes ?? await availableBytesFor(path.dirname(destination));
+    if (!validOperationId(operationId)
+        || !Number.isSafeInteger(retries) || retries > 10
+        || (availableBytes !== null && !safeInteger(availableBytes))) {
+        throw invalidCopyArguments();
+    }
     if (await lstatOrNull(destination)) {
         throw new StagedCopyError(
             'DESTINATION_EXISTS',
@@ -367,9 +390,7 @@ async function copyDirectoryAtomic(options) {
         );
     }
 
-    const operationId = options.operationId || crypto.randomUUID();
     const inventory = await inspectSourceTreeInternal(options.source, options.signal);
-    const availableBytes = options.availableBytes ?? await availableBytesFor(path.dirname(destination));
     const requiredBytes = inventory.totalBytes + Math.min(256 * 1024 * 1024, Math.ceil(inventory.totalBytes * 0.05));
     if (availableBytes !== null && availableBytes < requiredBytes) {
         throw new StagedCopyError(
@@ -405,7 +426,7 @@ async function copyDirectoryAtomic(options) {
             await copyFileWithProgress(entry.absolute, stagedPath, {
                 operationId,
                 signal: options.signal,
-                retries: options.retries,
+                retries,
                 completedBytes,
                 totalBytes: inventory.totalBytes,
                 currentItem: entry.relative,

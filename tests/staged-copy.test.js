@@ -38,6 +38,38 @@ it('copies a directory through staging and reports byte progress', async () => {
     expect(fs.readdirSync(root).some(name => name.includes('.importing-'))).toBe(false);
 });
 
+it('fallback rejects operation IDs outside the native contract before touching the filesystem', async () => {
+    const root = temporaryRoot();
+    const source = path.join(root, 'source');
+    fs.mkdirSync(source);
+    await expect(copyDirectoryAtomic({
+        source,
+        destination: path.join(root, 'destination'),
+        operationId: '../escape',
+        sidecarPath: undefined
+    })).rejects.toMatchObject({ code: 'INVALID_COPY_ARGUMENTS' });
+    expect(fs.readdirSync(root)).toEqual(['source']);
+});
+
+it('fallback rejects retry and capacity arguments outside the native contract', async () => {
+    const root = temporaryRoot();
+    const source = path.join(root, 'source');
+    fs.mkdirSync(source);
+    await expect(copyDirectoryAtomic({
+        source,
+        destination: path.join(root, 'destination'),
+        retries: 11,
+        sidecarPath: undefined
+    })).rejects.toMatchObject({ code: 'INVALID_COPY_ARGUMENTS' });
+    await expect(copyDirectoryAtomic({
+        source,
+        destination: path.join(root, 'destination'),
+        availableBytes: -1,
+        sidecarPath: undefined
+    })).rejects.toMatchObject({ code: 'INVALID_COPY_ARGUMENTS' });
+    expect(fs.readdirSync(root)).toEqual(['source']);
+});
+
 it('does not leave destination or staging data when cancelled', async () => {
     const root = temporaryRoot();
     const source = path.join(root, 'source');
