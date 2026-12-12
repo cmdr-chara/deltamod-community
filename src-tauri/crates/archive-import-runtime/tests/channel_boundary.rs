@@ -30,7 +30,7 @@ mod state {
     }
 }
 
-#[path = "../../../src/channels/import_download.rs"]
+#[path = "../../../src/channels/import_download/mod.rs"]
 mod import_download;
 
 #[test]
