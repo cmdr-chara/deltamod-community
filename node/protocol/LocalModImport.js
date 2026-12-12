@@ -23,6 +23,14 @@ async function assertNoLinkedParents(filePath) {
     }
 }
 
+function localArchiveStatsChanged(before, after) {
+    return before.dev !== after.dev
+        || before.ino !== after.ino
+        || before.nlink !== after.nlink
+        || before.size !== after.size
+        || before.mtimeMs !== after.mtimeMs;
+}
+
 async function validateLocalArchive(filePath) {
     if (typeof filePath !== 'string' || !filePath.trim() || filePath.includes('\0')) {
         throw new Error('The local mod archive path is invalid.');
@@ -67,8 +75,8 @@ async function stageLocalArchive(sourcePath, temporaryRoot) {
         if (
             !before.isFile()
             || before.nlink > 1
-            || before.size !== validated.stat.size
             || before.size > MAXIMUM_LOCAL_ARCHIVE_BYTES
+            || localArchiveStatsChanged(validated.stat, before)
         ) {
             throw new Error('The local mod archive changed before staging.');
         }
@@ -92,11 +100,7 @@ async function stageLocalArchive(sourcePath, temporaryRoot) {
 
         const after = await sourceHandle.stat();
         const staged = await destinationHandle.stat();
-        if (
-            after.size !== before.size
-            || after.mtimeMs !== before.mtimeMs
-            || staged.size !== before.size
-        ) {
+        if (localArchiveStatsChanged(before, after) || staged.size !== before.size) {
             throw new Error('The local mod archive changed while it was being staged.');
         }
         return destination;

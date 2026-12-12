@@ -47,6 +47,33 @@ describe('Local Community mod imports', () => {
         });
     }
 
+    it('detects replacement between validation and staging', async () => {
+        const source = path.join(root, 'source.modarchive');
+        const staging = path.join(root, 'staging');
+        fs.writeFileSync(source, 'archive-one');
+        fs.utimesSync(source, new Date('2020-01-01T00:00:00Z'), new Date('2020-01-01T00:00:00Z'));
+        const realSource = fs.realpathSync(source);
+        const originalOpen = fs.promises.open;
+        let triggered = false;
+        fs.promises.open = async (target, ...args) => {
+            if (!triggered && path.resolve(String(target)) === realSource) {
+                triggered = true;
+                fs.rmSync(source, { force: true });
+                fs.writeFileSync(source, 'archive-two');
+                fs.utimesSync(source, new Date('2021-01-01T00:00:00Z'), new Date('2021-01-01T00:00:00Z'));
+            }
+            return originalOpen.call(fs.promises, target, ...args);
+        };
+
+        try {
+            await expect(stageLocalArchive(source, staging)).rejects.toThrow('changed before staging');
+        } finally {
+            fs.promises.open = originalOpen;
+        }
+        expect(triggered).toBe(true);
+        expect(fs.readdirSync(staging)).toEqual([]);
+    });
+
     it('rejects hardlinked archives', async () => {
         const source = path.join(root, 'source.modarchive');
         const linked = path.join(root, 'linked.modarchive');
