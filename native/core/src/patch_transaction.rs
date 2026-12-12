@@ -655,7 +655,8 @@ pub fn load_journal(path: &Path) -> Result<Option<Journal>, TransactionError> {
 }
 
 pub fn write_journal(path: &Path, journal: &Journal) -> Result<(), TransactionError> {
-    let bytes = serde_json::to_vec(journal).map_err(|_| TransactionError::Invalid)?;
+    let mut bytes = serde_json::to_vec_pretty(journal).map_err(|_| TransactionError::Invalid)?;
+    bytes.push(b'\n');
     let parent = path.parent().ok_or(TransactionError::Invalid)?;
     fs::create_dir_all(parent)?;
     let temp = path.with_extension("json.tmp");

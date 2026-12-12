@@ -34,6 +34,45 @@ fn remove_operations_omit_backup_and_legacy_null_is_accepted() {
 }
 
 #[test]
+fn written_journals_match_node_pretty_json_shape() {
+    let root = tempfile::tempdir().unwrap();
+    let journal_path = root.path().join("journal.json");
+    let journal = Journal {
+        schema_version: 1,
+        transaction_id: "1-1".into(),
+        state: "patching".into(),
+        started_at: Some("2025-12-29T09:20:00.299Z".into()),
+        completed_at: None,
+        operations: vec![Operation {
+            kind: "restore".into(),
+            target: "data.win".into(),
+            backup: Some("data.win".into()),
+            state: "applied".into(),
+        }],
+    };
+    write_journal(&journal_path, &journal).unwrap();
+    assert_eq!(
+        fs::read_to_string(&journal_path).unwrap(),
+        concat!(
+            "{\n",
+            "  \"schemaVersion\": 1,\n",
+            "  \"transactionId\": \"1-1\",\n",
+            "  \"state\": \"patching\",\n",
+            "  \"startedAt\": \"2025-12-29T09:20:00.299Z\",\n",
+            "  \"operations\": [\n",
+            "    {\n",
+            "      \"type\": \"restore\",\n",
+            "      \"target\": \"data.win\",\n",
+            "      \"backup\": \"data.win\",\n",
+            "      \"state\": \"applied\"\n",
+            "    }\n",
+            "  ]\n",
+            "}\n"
+        )
+    );
+}
+
+#[test]
 fn transaction_ids_require_digits_on_both_sides() {
     let root = tempfile::tempdir().unwrap();
     let mut journal = Journal {
