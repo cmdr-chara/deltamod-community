@@ -114,14 +114,19 @@ async function downloadToFile(value, destination, options = {}) {
         }
     });
 
+    let output = null;
     try {
+        output = await fs.promises.open(destination, 'wx', 0o600);
         await pipeline(
             Readable.fromWeb(response.body),
             limiter,
-            fs.createWriteStream(destination, { flags: 'wx', mode: 0o600 })
+            output.createWriteStream()
         );
     } catch (error) {
-        try { await fs.promises.rm(destination, { force: true }); } catch {}
+        if (output) {
+            try { await output.close(); } catch {}
+            try { await fs.promises.rm(destination, { force: true }); } catch {}
+        }
         throw error;
     }
 
