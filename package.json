@@ -62,7 +62,7 @@
   "author": "Deltamod contributors",
   "license": "EUPL-1.2",
   "devDependencies": {
-    "@playwright/test": "^1.65.2",
+    "@playwright/test": "^1.66.0",
     "@tauri-apps/cli": "2.13.0",
     "@types/node": "^26.6.11",
     "@types/react": "^19.3.3",
