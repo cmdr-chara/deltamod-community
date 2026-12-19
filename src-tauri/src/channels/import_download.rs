@@ -5,14 +5,14 @@ use deltamod_archive_import_runtime::{
 };
 use deltamod_game_download_runtime::CancellationToken;
 use deltamod_network_runtime::import_download::{
-    validate_download_url, DownloadPolicy, HostAllowlist,
+    cancellable, validate_download_url, DownloadPolicy, HostAllowlist,
 };
-use deltamod_network_runtime::GameBanana;
+use deltamod_network_runtime::{GameBanana, RuntimeError};
 use deltamod_tauri_os_adapters::{
     validate_dialog_selection, ChoiceBackend, DialogBackend, DialogFilter, DialogRequest,
 };
 use serde_json::{json, Value};
-use std::{cell::RefCell, collections::HashMap, fs};
+use std::{cell::RefCell, collections::HashMap, fs, sync::Mutex};
 use tauri::{AppHandle, Emitter};
 use tokio::sync::watch;
 use uuid::Uuid;
@@ -23,6 +23,7 @@ const MAX_PROTOCOL_ID: u32 = 2_000_000_000;
 const MAX_COLLECTION_PAGES: u32 = 64;
 const MAX_COLLECTION_ITEMS: usize = 256;
 const MAX_COLLECTION_FILES: usize = 128;
+const MAX_ACTIVE_MOD_DOWNLOADS: usize = 64;
 const GAMEBANANA_TOOL_ID: u64 = 20_575;
 
 pub(crate) struct ProtocolImportRequest<'a> {
@@ -33,6 +34,125 @@ pub(crate) struct ProtocolImportRequest<'a> {
 
 fn valid_operation_id(value: &str) -> bool {
     (1..=32).contains(&value.len()) && value.bytes().all(|byte| byte.is_ascii_alphanumeric())
+}
+
+pub(crate) fn valid_mod_download_operation_id(value: &str) -> bool {
+    (1..=64).contains(&value.len())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
+pub(crate) struct ModDownloadCancellationGuard<'a> {
+    operations: &'a Mutex<HashMap<String, watch::Sender<bool>>>,
+    operation_id: String,
+    sender: watch::Sender<bool>,
+}
+
+impl ModDownloadCancellationGuard<'_> {
+    pub(crate) fn sender(&self) -> &watch::Sender<bool> {
+        &self.sender
+    }
+}
+
+impl Drop for ModDownloadCancellationGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut operations) = self.operations.lock() {
+            if operations
+                .get(&self.operation_id)
+                .is_some_and(|existing| existing.same_channel(&self.sender))
+            {
+                operations.remove(&self.operation_id);
+            }
+        }
+    }
+}
+
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+pub(crate) fn register_mod_download<'a>(
+    operations: &'a Mutex<HashMap<String, watch::Sender<bool>>>,
+    operation_id: &str,
+) -> Result<(ModDownloadCancellationGuard<'a>, watch::Receiver<bool>), String> {
+    if !valid_mod_download_operation_id(operation_id) {
+        return Err(error::invalid("cancelModDownload"));
+    }
+    let mut active = operations.lock().map_err(|_| error::internal())?;
+    if active.contains_key(operation_id) {
+        return Err("MOD_DOWNLOAD_ALREADY_ACTIVE".to_owned());
+    }
+    if active.len() >= MAX_ACTIVE_MOD_DOWNLOADS {
+        return Err("MOD_DOWNLOAD_LIMIT_EXCEEDED".to_owned());
+    }
+    let (sender, receiver) = watch::channel(false);
+    active.insert(operation_id.to_owned(), sender.clone());
+    drop(active);
+    Ok((
+        ModDownloadCancellationGuard {
+            operations,
+            operation_id: operation_id.to_owned(),
+            sender,
+        },
+        receiver,
+    ))
+}
+
+fn forward_parent_cancellation(
+    runtime: &tokio::runtime::Runtime,
+    parent: &watch::Receiver<bool>,
+    target: &watch::Sender<bool>,
+) -> AbortOnDrop {
+    let mut parent = parent.clone();
+    let target = target.clone();
+    AbortOnDrop(runtime.spawn(async move {
+        loop {
+            if *parent.borrow_and_update() {
+                let _ = target.send_replace(true);
+                return;
+            }
+            if parent.changed().await.is_err() {
+                return;
+            }
+        }
+    }))
+}
+
+pub(crate) fn cancel_mod_download_in_map(
+    operations: &HashMap<String, watch::Sender<bool>>,
+    data: &[Value],
+) -> Result<Value, String> {
+    if data.len() != 1 {
+        return Err(error::invalid("cancelModDownload"));
+    }
+    let operation_id = data[0]
+        .as_str()
+        .filter(|value| valid_mod_download_operation_id(value))
+        .ok_or_else(|| error::invalid("cancelModDownload"))?;
+    if let Some(sender) = operations.get(operation_id) {
+        let already_cancelled = sender.send_replace(true);
+        Ok(json!(!already_cancelled))
+    } else {
+        Ok(json!(false))
+    }
+}
+
+pub(crate) fn cancel_all_mod_downloads(state: &AppState) {
+    if let Ok(operations) = state.mod_download_cancellations.lock() {
+        for sender in operations.values() {
+            let _ = sender.send_replace(true);
+        }
+    }
+    if let Ok(operations) = state.game_download_cancellations.lock() {
+        for token in operations.values() {
+            token.cancel();
+        }
+    }
 }
 
 fn emit_download_error(app: &AppHandle, operation_id: &str, message: &str) {
@@ -260,50 +380,82 @@ fn download_and_import<D: ChoiceBackend>(
     operation_id: String,
     source: Option<&LegacySourceMetadata>,
 ) -> Result<Value, String> {
+    download_and_import_with_cancel(app, state, dialogs, url, operation_id, source, None)
+}
+
+fn download_and_import_with_cancel<D: ChoiceBackend>(
+    app: &AppHandle,
+    state: &AppState,
+    dialogs: &D,
+    url: &str,
+    operation_id: String,
+    source: Option<&LegacySourceMetadata>,
+    parent_cancel: Option<&watch::Receiver<bool>>,
+) -> Result<Value, String> {
     if let Err(network_error) = validate_download_url(url, HostAllowlist::GAMEBANANA) {
         let message = network_error.to_string();
         emit_download_error(app, &operation_id, &message);
         return Err(message);
     }
-    let (_, cancel) = watch::channel(false);
-    let runtime = state
+    let (cancel_guard, cancel) =
+        match register_mod_download(&state.mod_download_cancellations, &operation_id) {
+            Ok(registered) => registered,
+            Err(message) => {
+                emit_download_error(app, &operation_id, &message);
+                return Err(message);
+            }
+        };
+    let _parent_forwarder = if let Some(parent) = parent_cancel {
+        if *parent.borrow() {
+            return Ok(json!(false));
+        }
+        Some(forward_parent_cancellation(
+            &state.network_runtime,
+            parent,
+            cancel_guard.sender(),
+        ))
+    } else {
+        None
+    };
+    let downloaded = state
         .network_runtime
-        .lock()
-        .map_err(|_| error::internal())?;
-    let downloaded = runtime.block_on(state.network.download_allowlisted(
-        operation_id.clone(),
-        url,
-        HostAllowlist::GAMEBANANA,
-        DownloadPolicy::mods(),
-        &cancel,
-        |progress| {
-            let percentage = progress
-                .total
-                .filter(|total| *total > 0)
-                .map(|total| progress.completed as f64 / total as f64 * 100.0)
-                .unwrap_or(0.0);
-            let _ = app.emit(
-                "dlmodURL-progress",
-                json!({
-                    "progress": percentage,
-                    "downloaded": progress.completed,
-                    "total": progress.total.unwrap_or(0),
-                    "phase": "download",
-                    "queryme": operation_id,
-                    "error": false
-                }),
-            );
-        },
-    ));
-    drop(runtime);
+        .block_on(state.network.download_allowlisted(
+            operation_id.clone(),
+            url,
+            HostAllowlist::GAMEBANANA,
+            DownloadPolicy::mods(),
+            &cancel,
+            |progress| {
+                let percentage = progress
+                    .total
+                    .filter(|total| *total > 0)
+                    .map(|total| progress.completed as f64 / total as f64 * 100.0)
+                    .unwrap_or(0.0);
+                let _ = app.emit(
+                    "dlmodURL-progress",
+                    json!({
+                        "progress": percentage,
+                        "downloaded": progress.completed,
+                        "total": progress.total.unwrap_or(0),
+                        "phase": "download",
+                        "queryme": operation_id,
+                        "error": false
+                    }),
+                );
+            },
+        ));
     let downloaded = match downloaded {
         Ok(downloaded) => downloaded,
+        Err(RuntimeError::Cancelled) => return Ok(json!(false)),
         Err(network_error) => {
             let message = network_error.to_string();
             emit_download_error(app, &operation_id, &message);
             return Err(message);
         }
     };
+    if *cancel.borrow() {
+        return Ok(json!(false));
+    }
     let _ = app.emit(
         "dlmodURL-progress",
         json!({
@@ -337,6 +489,7 @@ fn download_and_import<D: ChoiceBackend>(
             );
             Ok(json!(true))
         }
+        Ok(Value::Bool(false)) => Ok(json!(false)),
         Ok(_) => {
             let message = "The downloaded mod was not imported.".to_owned();
             emit_download_error(app, &operation_id, &message);
@@ -531,6 +684,8 @@ pub(crate) fn restore_gamebanana_collection<D: DialogBackend + ChoiceBackend>(
     )
     .ok_or_else(|| error::invalid("gamebanana_downloadAllInCollection"))?;
     let operation_id = Uuid::new_v4().simple().to_string();
+    let (_collection_guard, collection_cancel) =
+        register_mod_download(&state.mod_download_cancellations, &operation_id)?;
     emit_collection_progress(
         app,
         &operation_id,
@@ -550,14 +705,23 @@ pub(crate) fn restore_gamebanana_collection<D: DialogBackend + ChoiceBackend>(
     let mut records = Vec::new();
     let mut complete = false;
     for page in 1..=MAX_COLLECTION_PAGES {
-        let response = {
-            let runtime = state
-                .network_runtime
-                .lock()
-                .map_err(|_| error::internal())?;
-            runtime
-                .block_on(api.collection_items::<Value>(collection_id, page))
-                .map_err(|_| "GAMEBANANA_COLLECTION_REQUEST_FAILED".to_owned())?
+        let response = match state.network_runtime.block_on(cancellable(
+            &collection_cancel,
+            api.collection_items::<Value>(collection_id, page),
+        )) {
+            Ok(response) => response,
+            Err(RuntimeError::Cancelled) => {
+                return Ok(json!({
+                    "done": false,
+                    "cancelled": true,
+                    "operationId": operation_id,
+                    "collectionId": collection_id,
+                    "imported": 0,
+                    "skipped": 0,
+                    "skippedMods": []
+                }));
+            }
+            Err(_) => return Err("GAMEBANANA_COLLECTION_REQUEST_FAILED".to_owned()),
         };
         let page_records = response
             .get("_aRecords")
@@ -583,6 +747,9 @@ pub(crate) fn restore_gamebanana_collection<D: DialogBackend + ChoiceBackend>(
     let mut imported = 0usize;
     let mut skipped = Vec::new();
     for (index, record) in records.iter().enumerate() {
+        if *collection_cancel.borrow() {
+            break;
+        }
         let item_id = record.get("_idRow").and_then(provider_id);
         let model = record.get("_sModelName").and_then(safe_collection_model);
         let current_item = match (item_id, model.as_deref()) {
@@ -604,15 +771,13 @@ pub(crate) fn restore_gamebanana_collection<D: DialogBackend + ChoiceBackend>(
             skipped.push("invalid-record".to_owned());
             continue;
         };
-        let profile = {
-            let runtime = state
-                .network_runtime
-                .lock()
-                .map_err(|_| error::internal())?;
-            runtime.block_on(api.submission_profile::<Value>(&model, item_id))
-        };
+        let profile = state.network_runtime.block_on(cancellable(
+            &collection_cancel,
+            api.submission_profile::<Value>(&model, item_id),
+        ));
         let profile = match profile {
             Ok(profile) => profile,
+            Err(RuntimeError::Cancelled) => break,
             Err(_) => {
                 skipped.push(format!("{current_item}: profile-request-failed"));
                 continue;
@@ -648,15 +813,17 @@ pub(crate) fn restore_gamebanana_collection<D: DialogBackend + ChoiceBackend>(
             skipped.len(),
         );
         let item_operation = Uuid::new_v4().simple().to_string();
-        match download_and_import(
+        match download_and_import_with_cancel(
             app,
             state,
             dialogs,
             &candidate.url,
             item_operation,
             Some(&source),
+            Some(&collection_cancel),
         ) {
             Ok(Value::Bool(true)) => imported += 1,
+            Ok(_) if *collection_cancel.borrow() => break,
             Ok(_) | Err(_) => skipped.push(format!("{current_item}: import-failed")),
         }
         emit_collection_progress(
@@ -671,19 +838,25 @@ pub(crate) fn restore_gamebanana_collection<D: DialogBackend + ChoiceBackend>(
             skipped.len(),
         );
     }
+    let cancelled = *collection_cancel.borrow();
     emit_collection_progress(
         app,
         &operation_id,
         collection_id,
-        "complete",
-        total,
+        if cancelled { "cancelled" } else { "complete" },
+        if cancelled {
+            imported.saturating_add(skipped.len()).min(total)
+        } else {
+            total
+        },
         total,
         None,
         imported,
         skipped.len(),
     );
     Ok(json!({
-        "done": true,
+        "done": !cancelled,
+        "cancelled": cancelled,
         "operationId": operation_id,
         "collectionId": collection_id,
         "imported": imported,
@@ -785,38 +958,40 @@ pub(crate) fn run_protocol_import<D: ChoiceBackend>(
     let source = LegacySourceMetadata::new(item_id.to_string(), "Mod")
         .map_err(|_| PROTOCOL_IMPORT_FAILED.to_owned())?;
     let operation_id = protocol_operation_id();
+    let (cancel_guard, op_cancel) =
+        register_mod_download(&state.mod_download_cancellations, &operation_id)
+            .map_err(|_| PROTOCOL_DOWNLOAD_FAILED.to_owned())?;
+    let _protocol_forwarder =
+        forward_parent_cancellation(&state.network_runtime, cancel, cancel_guard.sender());
     let current_item = protocol_current_item(item_id, file_id);
-    let runtime = state
+    let downloaded = state
         .network_runtime
-        .lock()
-        .map_err(|_| PROTOCOL_DOWNLOAD_FAILED.to_owned())?;
-    let downloaded = runtime.block_on(state.network.download_allowlisted(
-        operation_id,
-        source_url,
-        HostAllowlist::GAMEBANANA,
-        DownloadPolicy::mods(),
-        cancel,
-        |progress| {
-            if *cancel.borrow() {
-                return;
-            }
-            let payload = protocol_download_progress_payload(
-                &progress.operation_id,
-                progress.completed,
-                progress.total,
-                &current_item,
-            );
-            let mut emit = || {
-                if !*cancel.borrow() {
-                    let _ = app.emit("protocol-download-progress", &payload);
+        .block_on(state.network.download_allowlisted(
+            operation_id,
+            source_url,
+            HostAllowlist::GAMEBANANA,
+            DownloadPolicy::mods(),
+            &op_cancel,
+            |progress| {
+                if *op_cancel.borrow() || *cancel.borrow() {
+                    return;
                 }
-            };
-            with_current_generation(&mut emit);
-        },
-    ));
-    drop(runtime);
+                let payload = protocol_download_progress_payload(
+                    &progress.operation_id,
+                    progress.completed,
+                    progress.total,
+                    &current_item,
+                );
+                let mut emit = || {
+                    if !*op_cancel.borrow() && !*cancel.borrow() {
+                        let _ = app.emit("protocol-download-progress", &payload);
+                    }
+                };
+                with_current_generation(&mut emit);
+            },
+        ));
     let downloaded = downloaded.map_err(|_| PROTOCOL_DOWNLOAD_FAILED.to_owned())?;
-    if *cancel.borrow() {
+    if *op_cancel.borrow() || *cancel.borrow() {
         return Err(PROTOCOL_DOWNLOAD_FAILED.into());
     }
     let imported = run_import(
@@ -824,10 +999,10 @@ pub(crate) fn run_protocol_import<D: ChoiceBackend>(
         &downloaded.path,
         &state.data_root.root.join("packets"),
         Some(&source),
-        || *cancel.borrow(),
+        || *op_cancel.borrow() || *cancel.borrow(),
     )
     .map_err(|_| PROTOCOL_IMPORT_FAILED.to_owned())?;
-    if *cancel.borrow() {
+    if *op_cancel.borrow() || *cancel.borrow() {
         return Err(PROTOCOL_IMPORT_FAILED.into());
     }
     Ok(imported)
@@ -936,32 +1111,40 @@ fn download_game(app: &AppHandle, state: &AppState, data: &[Value]) -> Result<Va
             result
         }
         deltamod_game_download_runtime::ProviderMetadata::GameJolt { .. } => {
-            let runtime = state
-                .network_runtime
-                .lock()
-                .map_err(|_| error::internal())?;
-            let mut registered = None;
-            let plan_result = runtime.block_on(state.game_download.download_game(
-                request,
-                token.clone(),
-                |event| {
-                    if registered.is_none() {
-                        registered = Some(event.operation_id.to_string());
-                        if let Ok(mut operations) = state.game_download_cancellations.lock() {
-                            operations.insert(event.operation_id.to_string(), token.clone());
+            struct GameCancelCleanup<'a> {
+                operations: &'a Mutex<HashMap<String, CancellationToken>>,
+                operation_id: Option<String>,
+            }
+            impl Drop for GameCancelCleanup<'_> {
+                fn drop(&mut self) {
+                    if let Some(operation_id) = self.operation_id.take() {
+                        if let Ok(mut operations) = self.operations.lock() {
+                            operations.remove(&operation_id);
                         }
-                    }
-                    emit_game_progress(app, &event);
-                },
-            ));
-            drop(runtime);
-            if plan_result.is_err() {
-                if let Some(operation_id) = registered.as_ref() {
-                    if let Ok(mut operations) = state.game_download_cancellations.lock() {
-                        operations.remove(operation_id);
                     }
                 }
             }
+            let mut cleanup = GameCancelCleanup {
+                operations: &state.game_download_cancellations,
+                operation_id: None,
+            };
+            let plan_result = state
+                .network_runtime
+                .block_on(
+                    state
+                        .game_download
+                        .download_game(request, token.clone(), |event| {
+                            if cleanup.operation_id.is_none() {
+                                let id = event.operation_id.to_string();
+                                if let Ok(mut operations) = state.game_download_cancellations.lock()
+                                {
+                                    operations.insert(id.clone(), token.clone());
+                                }
+                                cleanup.operation_id = Some(id);
+                            }
+                            emit_game_progress(app, &event);
+                        }),
+                );
             let plan = plan_result.map_err(|value| value.to_string())?;
             let destination = state
                 .data_root
@@ -978,11 +1161,7 @@ fn download_game(app: &AppHandle, state: &AppState, data: &[Value]) -> Result<Va
             if plan.delete_archive_after_import {
                 let _ = fs::remove_file(&plan.archive_path);
             }
-            if let Some(operation_id) = registered {
-                if let Ok(mut operations) = state.game_download_cancellations.lock() {
-                    operations.remove(&operation_id);
-                }
-            }
+            drop(cleanup);
             let imported = imported.map_err(|value| value.to_string())?;
             Ok(json!(imported.root.to_string_lossy()))
         }
@@ -1028,6 +1207,13 @@ pub fn dispatch<D: DialogBackend + ChoiceBackend>(
         "importMod" => import_mod(&_state.data_root.root.join("packets"), dialogs).map(Some),
         "dlmodURL" => download_mod(app, _state, dialogs, data).map(Some),
         "downloadGame" => download_game(app, _state, data).map(Some),
+        "cancelModDownload" => {
+            let operations = _state
+                .mod_download_cancellations
+                .lock()
+                .map_err(|_| error::internal())?;
+            cancel_mod_download_in_map(&operations, data).map(Some)
+        }
         "cancelGameImport" => {
             let operations = _state
                 .game_download_cancellations
@@ -1347,6 +1533,63 @@ mod tests {
             import_mod(Path::new("unused"), &TestDialogs(None)).unwrap(),
             json!(false)
         );
+    }
+
+    #[test]
+    fn mod_download_cancellation_guard_registers_signals_and_cleans_up_deterministically() {
+        let operations = Mutex::new(HashMap::new());
+        let (guard, receiver) = register_mod_download(&operations, "mod-op_01").unwrap();
+        assert!(!*receiver.borrow());
+        assert_eq!(operations.lock().unwrap().len(), 1);
+
+        // Duplicate active operation IDs must be rejected without clobbering the active handle.
+        assert!(register_mod_download(&operations, "mod-op_01").is_err());
+        assert!(!*receiver.borrow());
+        assert_eq!(operations.lock().unwrap().len(), 1);
+
+        assert_eq!(
+            cancel_mod_download_in_map(&operations.lock().unwrap(), &[json!("mod-op_01")]),
+            Ok(json!(true))
+        );
+        assert!(*receiver.borrow());
+        assert_eq!(
+            cancel_mod_download_in_map(&operations.lock().unwrap(), &[json!("mod-op_01")]),
+            Ok(json!(false))
+        );
+
+        drop(guard);
+        assert!(operations.lock().unwrap().is_empty());
+        assert_eq!(
+            cancel_mod_download_in_map(&operations.lock().unwrap(), &[json!("mod-op_01")]),
+            Ok(json!(false))
+        );
+    }
+
+    #[test]
+    fn mod_download_cancellation_rejects_malformed_payloads_and_caps_active_entries() {
+        let operations = Mutex::new(HashMap::new());
+        for bad in [
+            vec![],
+            vec![json!("op1"), json!("extra")],
+            vec![json!("")],
+            vec![json!("../bad")],
+            vec![json!("a".repeat(65))],
+            vec![json!(123)],
+            vec![json!(null)],
+        ] {
+            assert!(cancel_mod_download_in_map(&operations.lock().unwrap(), &bad).is_err());
+        }
+
+        let mut guards = Vec::new();
+        for index in 0..MAX_ACTIVE_MOD_DOWNLOADS {
+            guards.push(register_mod_download(&operations, &format!("op-{index}")).unwrap());
+        }
+        assert_eq!(
+            register_mod_download(&operations, "overflow").err(),
+            Some("MOD_DOWNLOAD_LIMIT_EXCEEDED".to_owned())
+        );
+        drop(guards);
+        assert!(operations.lock().unwrap().is_empty());
     }
 
     #[test]

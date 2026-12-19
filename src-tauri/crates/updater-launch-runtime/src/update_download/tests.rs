@@ -219,21 +219,40 @@ fn malformed_and_oversized_signature_metadata_fail_before_transport() {
 }
 #[test]
 fn artifact_urls_and_redirect_hosts_are_strictly_scoped() {
-    let prefix = "https://github.com/cmdr-chara/deltamod/releases/download/";
-    for file in [
-        "community-v2.0.19/Deltamod_2.0.19_x64.exe",
-        "community-v2.0.19/Deltamod%20Community.app.tar.gz",
+    for prefix in [
+        "https://github.com/cmdr-chara/deltamod-community/releases/download/",
+        "https://github.com/cmdr-chara/deltamod/releases/download/",
     ] {
-        assert!(validate_release_url(&Url::parse(&format!("{prefix}{file}")).unwrap()).is_ok());
+        for file in [
+            "community-v2.1.5/Deltamod-Community_2.1.5_x86_64-pc-windows-msvc.exe",
+            "community-v2.0.19/Deltamod_2.0.19_x64.exe",
+            "community-v2.0.19/Deltamod%20Community.app.tar.gz",
+        ] {
+            assert!(
+                validate_release_url(&Url::parse(&format!("{prefix}{file}")).unwrap()).is_ok(),
+                "{prefix}{file}"
+            );
+        }
     }
     for value in [
         "http://127.0.0.1/private",
+        "https://github.com.evil.example/cmdr-chara/deltamod-community/releases/download/a/b",
         "https://github.com.evil.example/cmdr-chara/deltamod/releases/download/a/b",
         "https://github.com/other/repo/releases/download/a/b",
+        "https://github.com/other/deltamod-community/releases/download/a/b",
+        "https://github.com/cmdr-chara/deltamod-community-fork/releases/download/a/b",
+        "https://user:secret@github.com/cmdr-chara/deltamod-community/releases/download/a/b",
         "https://user:secret@github.com/cmdr-chara/deltamod/releases/download/a/b",
+        "https://github.com:8443/cmdr-chara/deltamod-community/releases/download/a/b",
         "https://github.com:8443/cmdr-chara/deltamod/releases/download/a/b",
+        "https://github.com/cmdr-chara/deltamod-community/releases/download/a/b?x=1",
         "https://github.com/cmdr-chara/deltamod/releases/download/a/b?x=1",
+        "https://github.com/cmdr-chara/deltamod-community/releases/download/a/b#frag",
+        "https://github.com/cmdr-chara/deltamod-community/releases/download/a/%2Fetc",
         "https://github.com/cmdr-chara/deltamod/releases/download/a/%2Fetc",
+        "https://github.com/cmdr-chara/deltamod-community/releases/download/a/%2e%2e",
+        "https://github.com/cmdr-chara/deltamod-community/releases/download/a/b/c",
+        "https://github.com/cmdr-chara/deltamod-community/releases/download/a/",
         "https://github.com/cmdr-chara/deltamod/releases/download/a/",
     ] {
         assert!(

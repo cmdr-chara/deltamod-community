@@ -6,7 +6,7 @@ By participating, you agree to follow the [Code of Conduct](./CODE_OF_CONDUCT.md
 
 ## Before you start
 
-- Search [existing issues](https://github.com/cmdr-chara/deltamod/issues) before opening a new report.
+- Search [existing issues](https://github.com/cmdr-chara/deltamod-community/issues) before opening a new report.
 - Use the bug-report template and include your operating system, game, mod, and exact reproduction steps.
 - Report vulnerabilities privately as described in [SECURITY.md](./SECURITY.md). Never publish credentials, private game files, authentication data, or a working exploit in an issue.
 - Keep changes scoped. Avoid unrelated refactors, generated output, dependency upgrades, or formatting churn.
@@ -16,8 +16,8 @@ By participating, you agree to follow the [Code of Conduct](./CODE_OF_CONDUCT.md
 Development is Tauri-only and requires Node.js 22, Rust, and the platform prerequisites for [Tauri](https://v2.tauri.app/start/prerequisites/). `npm run dev` stages the native workers and verified tools before starting Tauri. There is no Electron fallback.
 
 ```console
-git clone https://github.com/cmdr-chara/deltamod.git
-cd deltamod
+git clone https://github.com/cmdr-chara/deltamod-community.git
+cd deltamod-community
 npm ci
 npm run acquire:g3mtool
 # Windows, Linux and Intel macOS only:

@@ -1,17 +1,19 @@
 use crate::{
-    channels::{import_download::run_import, nexus_oauth},
+    channels::{
+        import_download::{register_mod_download, run_import},
+        nexus_oauth,
+    },
     error,
     state::AppState,
 };
 use deltamod_network_domain::{validate_https_url, Provider};
 use deltamod_network_runtime::import_download::{
-    validate_download_url, DownloadPolicy, HostAllowlist,
+    cancellable, validate_download_url, DownloadPolicy, HostAllowlist,
 };
 use deltamod_network_runtime::{Nexus, RuntimeError};
 use deltamod_tauri_os_adapters::ChoiceBackend;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter};
-use tokio::sync::watch;
 
 // These parameters are fixed app-owned labels, never provider diagnostics.
 fn download_failure(code: &'static str, message: &'static str) -> Value {
@@ -22,7 +24,21 @@ fn download_failure(code: &'static str, message: &'static str) -> Value {
     })
 }
 
+fn nexus_cancelled_response() -> Value {
+    json!({
+        "ok": false,
+        "cancelled": true,
+        "error": download_failure(
+            "NEXUS_DOWNLOAD_CANCELLED",
+            "Import cancelled or existing mod kept",
+        )
+    })
+}
+
 fn nexus_download_error(error: RuntimeError) -> Value {
+    if matches!(error, RuntimeError::Cancelled) {
+        return nexus_cancelled_response();
+    }
     let error = match error {
         RuntimeError::Auth(_) | RuntimeError::Http { status: 401, .. } => download_failure(
             "NEXUS_AUTH_FAILED",
@@ -124,18 +140,26 @@ fn download_nexus<D: ChoiceBackend>(
         }
         Err(failure) => return Ok(failure.response()),
     };
-    let (_, cancel) = watch::channel(false);
-    let runtime = state
-        .network_runtime
-        .lock()
-        .map_err(|_| error::internal())?;
-    let resolved = match runtime.block_on(
+    let (_cancel_guard, cancel) = match register_mod_download(
+        &state.mod_download_cancellations,
+        &operation_id,
+    ) {
+        Ok(registered) => registered,
+        Err(_) => {
+            return Ok(json!({
+                "ok": false,
+                "error": download_failure("NEXUS_DOWNLOAD_FAILED", "The Nexus Mods download could not be completed.")
+            }));
+        }
+    };
+    let resolved = match state.network_runtime.block_on(cancellable(
+        &cancel,
         Nexus {
             client: &state.network,
             access_token: Some(access_token),
         }
         .resolve_primary_download(&domain, mod_id),
-    ) {
+    )) {
         Ok(resolved) => resolved,
         Err(network_error) => return Ok(nexus_download_error(network_error)),
     };
@@ -149,31 +173,35 @@ fn download_nexus<D: ChoiceBackend>(
         maximum_bytes: resolved.maximum_bytes,
         maximum_redirects: 5,
     };
-    let downloaded = runtime.block_on(state.network.download_allowlisted(
-        operation_id.clone(),
-        &resolved.download_url,
-        HostAllowlist::NEXUS,
-        download_policy,
-        &cancel,
-        |progress| {
-            let _ = app.emit(
-                "mod-source-progress",
-                json!({
-                    "operationId": operation_id,
-                    "phase": "download",
-                    "completed": progress.completed,
-                    "total": progress.total.unwrap_or(0),
-                    "currentItem": crate::localization::text("Nexus Mods archive"),
-                    "currentItemSource": "Nexus Mods archive"
-                }),
-            );
-        },
-    ));
-    drop(runtime);
+    let downloaded = state
+        .network_runtime
+        .block_on(state.network.download_allowlisted(
+            operation_id.clone(),
+            &resolved.download_url,
+            HostAllowlist::NEXUS,
+            download_policy,
+            &cancel,
+            |progress| {
+                let _ = app.emit(
+                    "mod-source-progress",
+                    json!({
+                        "operationId": operation_id,
+                        "phase": "download",
+                        "completed": progress.completed,
+                        "total": progress.total.unwrap_or(0),
+                        "currentItem": crate::localization::text("Nexus Mods archive"),
+                        "currentItemSource": "Nexus Mods archive"
+                    }),
+                );
+            },
+        ));
     let downloaded = match downloaded {
         Ok(downloaded) => downloaded,
         Err(network_error) => return Ok(nexus_download_error(network_error)),
     };
+    if *cancel.borrow() {
+        return Ok(nexus_cancelled_response());
+    }
     let _ = app.emit(
         "mod-source-progress",
         json!({
@@ -204,6 +232,7 @@ fn download_nexus<D: ChoiceBackend>(
             );
             Ok(json!({"ok": true, "fileName": resolved.file_name}))
         }
+        Ok(Value::Bool(false)) => Ok(nexus_cancelled_response()),
         Ok(_) => Ok(json!({
             "ok": false,
             "error": download_failure("NEXUS_DOWNLOAD_FAILED", "The downloaded mod was not imported.")
@@ -296,5 +325,21 @@ mod tests {
             "Nexus Mods asked Deltamod to wait before trying again."
         );
         assert!(!response.to_string().contains("private"));
+    }
+
+    #[test]
+    fn cancelled_nexus_download_returns_explicit_cancelled_flag_without_private_details() {
+        let response = nexus_download_error(RuntimeError::Cancelled);
+        assert_eq!(response["ok"], false);
+        assert_eq!(response["cancelled"], true);
+        assert_eq!(response["error"]["code"], "NEXUS_DOWNLOAD_CANCELLED");
+        assert_eq!(
+            response["error"]["messageSource"],
+            "Import cancelled or existing mod kept"
+        );
+        assert_eq!(
+            response["error"]["message"],
+            crate::localization::text("Import cancelled or existing mod kept")
+        );
     }
 }

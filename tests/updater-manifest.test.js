@@ -1,9 +1,13 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { generate, updaterTarget } = require('../scripts/generate-tauri-updater-manifest');
+const { RELEASE_BASE, generate, updaterTarget } = require('../scripts/generate-tauri-updater-manifest');
 
 describe('Tauri updater manifest generation', () => {
+    it('retains the Phase 1 bridge download base so v2.1.0-v2.1.5 clients can update', () => {
+        expect(RELEASE_BASE).toBe('https://github.com/cmdr-chara/deltamod/releases/download');
+    });
+
     it('binds only signed Windows and macOS artifacts to the stable release tag', () => {
         const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'deltamod-updater-'));
         try {

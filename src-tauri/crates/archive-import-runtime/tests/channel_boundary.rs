@@ -23,10 +23,11 @@ mod state {
     pub struct AppState {
         pub data_root: DataRoot,
         pub network: Client,
-        pub network_runtime: Mutex<tokio::runtime::Runtime>,
+        pub network_runtime: tokio::runtime::Runtime,
         pub game_download: Runtime,
         pub butlerd: Option<ButlerdAdapter>,
         pub game_download_cancellations: Mutex<HashMap<String, CancellationToken>>,
+        pub mod_download_cancellations: Mutex<HashMap<String, tokio::sync::watch::Sender<bool>>>,
     }
 }
 

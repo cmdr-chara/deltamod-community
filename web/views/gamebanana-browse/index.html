@@ -51,7 +51,10 @@
     <section id="modDownloadStatus" class="mod-download-status calibri" hidden aria-live="polite" aria-atomic="true">
         <div class="mod-download-status-heading">
             <strong id="modDownloadStatusTitle" data-i18n="shop_ui_downloading_mod">Downloading mod…</strong>
-            <span id="modDownloadStatusPercent">0%</span>
+            <div class="mod-download-status-actions">
+                <span id="modDownloadStatusPercent">0%</span>
+                <button type="button" id="modDownloadStatusCancel" class="mod-download-cancel-button" hidden data-i18n="ui_cancel_download_e2b90c4d">Cancel download</button>
+            </div>
         </div>
         <div class="mod-download-status-details">
             <span id="modDownloadStatusItem"></span>

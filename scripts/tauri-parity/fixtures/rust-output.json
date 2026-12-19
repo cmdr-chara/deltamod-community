@@ -7,6 +7,10 @@
     "ok": true,
     "value": true
   },
+  "cancel-mod-download": {
+    "ok": true,
+    "value": false
+  },
   "unknown": {
     "ok": false,
     "error": "TAURI_COMMAND_UNAVAILABLE:unknown"

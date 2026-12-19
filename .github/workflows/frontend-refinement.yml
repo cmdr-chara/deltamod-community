@@ -2,10 +2,10 @@
 name: Original frontend refinement
 on:
   pull_request:
-    paths: ['web/**', 'tests/**', 'scripts/**', 'package.json', 'package-lock.json', 'playwright.config.js', 'vite.boot.config.js', '.github/workflows/frontend-refinement.yml']
+    paths: ['web/**', 'tests/**', 'scripts/**', 'package.json', 'package-lock.json', 'playwright.config.js', 'vite.boot.config.js', 'tsconfig.json', 'src-tauri/tauri.conf.json', '.github/workflows/frontend-refinement.yml']
   push:
     branches: [DeltaMaster]
-    paths: ['web/**', 'tests/**', 'scripts/**', 'package.json', 'package-lock.json', 'playwright.config.js', 'vite.boot.config.js', '.github/workflows/frontend-refinement.yml']
+    paths: ['web/**', 'tests/**', 'scripts/**', 'package.json', 'package-lock.json', 'playwright.config.js', 'vite.boot.config.js', 'tsconfig.json', 'src-tauri/tauri.conf.json', '.github/workflows/frontend-refinement.yml']
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}

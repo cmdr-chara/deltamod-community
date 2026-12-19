@@ -23,7 +23,7 @@ describe('Windows installer branding', () => {
         const nsis = config.bundle.windows.nsis;
 
         expect(config.bundle.publisher).toBe('Deltamod Community contributors');
-        expect(config.bundle.homepage).toBe('https://github.com/cmdr-chara/deltamod');
+        expect(config.bundle.homepage).toBe('https://github.com/cmdr-chara/deltamod-community');
         expect(config.bundle.licenseFile).toBe('../LICENSE.txt');
         expect(nsis.displayLanguageSelector).toBe(false);
         expect(nsis.startMenuFolder).toBe('Deltamod Community');
@@ -45,6 +45,7 @@ describe('Windows installer branding', () => {
         const packageJson = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
         const setupHtml = fs.readFileSync(path.join(root, 'web', 'installer', 'index.html'), 'utf8');
         const setupScript = fs.readFileSync(path.join(root, 'web', 'installer', 'index.js'), 'utf8');
+        const buildInstaller = fs.readFileSync(path.join(root, 'scripts', 'build-installer.js'), 'utf8');
         const shell = fs.readFileSync(path.join(root, 'src-tauri', 'src', 'main.rs'), 'utf8');
         const workflow = fs.readFileSync(path.join(root, '.github', 'workflows', 'tauri-release.yml'), 'utf8');
 
@@ -53,11 +54,12 @@ describe('Windows installer branding', () => {
         expect(setupHtml).toContain('id="installer-form"');
         expect(setupScript).toContain("installerInstall");
         expect(setupScript).toContain("installer-progress");
+        expect(buildInstaller).toContain('https://github.com/cmdr-chara/deltamod-community/releases/download/community-v${packageInfo.version}/Deltamod-Community_${packageInfo.version}_${windowsTarget}.exe');
         expect(shell).toContain('DELTAMOD_INSTALLER_MODE');
         expect(shell).toContain('DELTAMOD_INSTALLER_SHA256');
         expect(shell).toContain('failed its integrity check');
         expect(shell).toContain('https://github.com/');
-        expect(shell).toContain('Deltamod.Community_{version}_x64-setup.exe');
+        expect(shell).toContain('https://github.com/cmdr-chara/deltamod-community/releases/download/community-v{version}/Deltamod-Community_{version}_x86_64-pc-windows-msvc.exe');
         expect(shell).toContain('stable Deltamod release package is not available yet');
         expect(shell).toContain('release server took too long to respond');
         expect(shell).toContain('Release package found; starting transfer');

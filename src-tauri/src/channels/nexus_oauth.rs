@@ -455,13 +455,6 @@ pub fn validate_access_token(
 ) -> Result<NexusUser, OAuthFailure> {
     state
         .network_runtime
-        .lock()
-        .map_err(|_| {
-            OAuthFailure::new(
-                "NEXUS_STATUS_FAILED",
-                "Nexus Mods status could not be loaded.",
-            )
-        })?
         .block_on(
             Nexus {
                 client: &state.network,

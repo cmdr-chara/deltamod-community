@@ -59,7 +59,7 @@ test('committed static fixture agrees with current known classifications', () =>
   const fixture = require(path.join(base, 'contract.json'));
   const legacy = require(path.join(base, 'legacy-output.json'));
   const rust = require(path.join(base, 'rust-output.json'));
-  assert.deepEqual(compare(fixture, legacy, rust, [...channels, { name: 'version', classification: 'implemented' }]), []);
+  assert.deepEqual(compare(fixture, legacy, rust, [...channels, { name: 'version', classification: 'implemented' }, { name: 'cancelModDownload', classification: 'implemented' }]), []);
 });
 test('deterministic malformed-fixture fuzz: 10000 cases fail closed without crashes', () => {
   let state = 0xa17d17;

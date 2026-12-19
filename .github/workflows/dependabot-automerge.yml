@@ -87,7 +87,7 @@ jobs:
           frontend_required="false"
           while IFS= read -r file; do
             case "$file" in
-              web/*|tests/*|scripts/*|package.json|package-lock.json|playwright.config.js|vite.boot.config.js|.github/workflows/frontend-refinement.yml)
+              web/*|tests/*|scripts/*|package.json|package-lock.json|playwright.config.js|vite.boot.config.js|tsconfig.json|src-tauri/tauri.conf.json|.github/workflows/frontend-refinement.yml)
                 frontend_required="true"
                 ;;
             esac

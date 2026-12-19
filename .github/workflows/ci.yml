@@ -191,16 +191,6 @@ jobs:
         run: |
           set -euo pipefail
           cargo test --workspace --all-targets --locked --manifest-path src-tauri/Cargo.toml 2>&1 | tee ci-results/tauri-tests.log
-      - name: Install Playwright Chromium
-        timeout-minutes: 5
-        if: runner.os == 'Linux'
-        run: node scripts/retry-command.js --label "Playwright Chromium installation" -- npx playwright install --with-deps chromium
-      - name: Renderer and Tauri browser E2E
-        id: renderer_e2e
-        if: runner.os == 'Linux'
-        env:
-          PLAYWRIGHT_JUNIT_OUTPUT_FILE: ci-results/playwright.xml
-        run: npm run test:e2e -- --reporter=line,junit
       - name: Native tool smoke checks
         timeout-minutes: 5
         shell: bash

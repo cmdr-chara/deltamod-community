@@ -144,6 +144,7 @@ declare global {
                     operationId: string;
                     sourceUrl: string;
                 }): Promise<unknown>;
+                cancelDownload(operationId: string): Promise<boolean>;
                 onProgress(callback: (event: ProgressEvent) => void): Unsubscribe;
             };
         };

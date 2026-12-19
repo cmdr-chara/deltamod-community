@@ -57,8 +57,8 @@ eligible for this workflow.
 ## Diagnostics and local reproduction
 
 Each native job uploads `ci-evidence-<target>-<run>-<attempt>` for seven days,
-including the checked revision, tool versions, Clippy/test logs, Vitest JUnit and
-available Playwright evidence. Failure exit codes survive log capture through
+including the checked revision, tool versions, Clippy/test logs and Vitest JUnit.
+Failure exit codes survive log capture through
 `pipefail`. No complete environment, credentials or user installation is captured.
 Browser jobs retain JUnit and failure traces in their own evidence artifact.
 

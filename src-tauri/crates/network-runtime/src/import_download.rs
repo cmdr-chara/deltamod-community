@@ -123,7 +123,7 @@ pub(super) fn valid_operation_id(value: &str) -> bool {
 
 /// A closed channel is a non-cancellable caller, not a cancellation request.
 /// Keep the boolean contract while waking immediately during queued/idle I/O.
-pub(super) async fn cancellable<T>(
+pub async fn cancellable<T>(
     cancel: &watch::Receiver<bool>,
     work: impl Future<Output = Result<T, RuntimeError>>,
 ) -> Result<T, RuntimeError> {
@@ -145,9 +145,9 @@ pub(super) async fn cancellable<T>(
     }
 }
 
-fn transfer_request(client: &reqwest::Client, url: Url) -> reqwest::RequestBuilder {
+fn transfer_request(client: &crate::Client, url: &Url) -> reqwest::RequestBuilder {
     client
-        .request(Method::GET, url)
+        .request_for_validated_url(Method::GET, url)
         .header(header::ACCEPT_ENCODING, "identity")
         .timeout(TRANSFER_TIMEOUT)
 }
@@ -184,7 +184,7 @@ impl crate::Client {
                 let response = loop {
                     let response = tokio::time::timeout(
                         TRANSFER_STALL_TIMEOUT,
-                        transfer_request(&self.http, url.clone()).send(),
+                        transfer_request(self, &url).send(),
                     )
                     .await
                     .map_err(|_| RuntimeError::DownloadTimeout)??;
@@ -566,7 +566,7 @@ mod tests {
     fn transfer_request_has_its_own_bounded_deadline() {
         let client =
             crate::Client::new(Duration::from_secs(20), 2, Duration::from_millis(100)).unwrap();
-        let request = transfer_request(&client.http, test_url()).build().unwrap();
+        let request = transfer_request(&client, &test_url()).build().unwrap();
         assert_eq!(request.timeout().copied(), Some(TRANSFER_TIMEOUT));
         assert!(TRANSFER_TIMEOUT > Duration::from_secs(20));
     }

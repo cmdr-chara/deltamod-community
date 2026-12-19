@@ -121,10 +121,12 @@ pub trait SecretStore: Send + Sync {
 #[derive(Clone)]
 pub struct Client {
     http: reqwest::Client,
+    timeout: Duration,
     max_redirects: u8,
     pace: Arc<Semaphore>,
     transfers: Arc<Semaphore>,
     min_interval: Duration,
+    loopback_hosts: Arc<BTreeMap<String, std::net::SocketAddrV4>>,
 }
 impl Client {
     pub fn new(
@@ -144,15 +146,76 @@ impl Client {
                 .no_zstd()
                 .user_agent("DeltamodNetworkRuntime/0.1")
                 .build()?,
+            timeout,
             max_redirects: MAX_REDIRECTS,
             pace: Arc::new(Semaphore::new(max_concurrent.max(1) as usize)),
             transfers: Arc::new(Semaphore::new(max_concurrent.max(1) as usize)),
             min_interval,
+            loopback_hosts: Arc::new(BTreeMap::new()),
         })
     }
     pub fn with_redirect_limit(mut self, n: u8) -> Self {
         self.max_redirects = n;
         self
+    }
+
+    #[doc(hidden)]
+    pub fn available_transfer_permits(&self) -> usize {
+        self.transfers.available_permits()
+    }
+
+    #[doc(hidden)]
+    pub fn with_loopback_host(mut self, host: &str, address: std::net::SocketAddrV4) -> Self {
+        assert_eq!(
+            *address.ip(),
+            std::net::Ipv4Addr::LOCALHOST,
+            "loopback override only permits 127.0.0.1"
+        );
+        assert!(
+            address.port() > 0,
+            "loopback override requires a bound port"
+        );
+        if self.loopback_hosts.is_empty() {
+            self.http = reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(self.timeout)
+                .connect_timeout(Duration::from_secs(15))
+                .read_timeout(Duration::from_secs(30))
+                .no_gzip()
+                .no_brotli()
+                .no_deflate()
+                .no_zstd()
+                .user_agent("DeltamodNetworkRuntime/0.1")
+                .build()
+                .expect("loopback test HTTP client is valid");
+        }
+        Arc::make_mut(&mut self.loopback_hosts)
+            .insert(host.trim_end_matches('.').to_ascii_lowercase(), address);
+        self
+    }
+
+    pub(crate) fn request_for_validated_url(
+        &self,
+        method: Method,
+        validated: &Url,
+    ) -> reqwest::RequestBuilder {
+        if !self.loopback_hosts.is_empty() {
+            if let Some(host) = validated.host_str() {
+                let normalized = host.trim_end_matches('.').to_ascii_lowercase();
+                if let Some(address) = self.loopback_hosts.get(&normalized) {
+                    let mut rewritten = validated.clone();
+                    let _ = rewritten.set_scheme("http");
+                    let _ = rewritten.set_ip_host(std::net::IpAddr::V4(*address.ip()));
+                    let _ = rewritten.set_port(Some(address.port()));
+                    return self
+                        .http
+                        .request(method, rewritten)
+                        .header(header::HOST, host);
+                }
+            }
+        }
+        self.http.request(method, validated.clone())
     }
 }
 
@@ -237,7 +300,7 @@ impl Client {
             .map_err(|_| RuntimeError::Cancelled)?;
         let mut url = safe_url(provider, start)?;
         for hop in 0..=self.max_redirects {
-            let mut r = self.http.request(method.clone(), url.clone());
+            let mut r = self.request_for_validated_url(method.clone(), &url);
             if policy == RequestPolicy::Transfer {
                 r = r
                     .header(header::ACCEPT_ENCODING, "identity")

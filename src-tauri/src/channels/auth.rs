@@ -257,8 +257,6 @@ fn with_gamebanana<T>(
 ) -> Result<T, String> {
     state
         .network_runtime
-        .lock()
-        .map_err(|_| error::internal())?
         .block_on(operation)
         .map_err(|_| "GAMEBANANA_REQUEST_FAILED".to_owned())
 }

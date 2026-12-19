@@ -32,6 +32,23 @@
       "classification": "implemented"
     },
     {
+      "id": "cancel-mod-download",
+      "channel": "cancelModDownload",
+      "data": [
+        "00000000-0000-4000-8000-000000000000"
+      ],
+      "legacy": {
+        "ok": true,
+        "value": false
+      },
+      "rust": {
+        "ok": true,
+        "value": false
+      },
+      "expectEquivalent": true,
+      "classification": "implemented"
+    },
+    {
       "id": "unknown",
       "channel": "shell:open",
       "data": [],

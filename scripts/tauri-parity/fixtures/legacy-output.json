@@ -1,5 +1,6 @@
 {
   "version": { "ok": true, "value": "fixture-version" },
   "start-game": { "ok": true, "value": "legacy-started" },
+  "cancel-mod-download": { "ok": true, "value": false },
   "unknown": { "ok": false, "error": "Blocked unknown IPC channel" }
 }

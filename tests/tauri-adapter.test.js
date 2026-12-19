@@ -253,10 +253,10 @@ describe('Tauri browser adapter', () => {
             rustPath: path.join(repo, 'src-tauri', 'src', 'main.rs')
         });
         expect(report.counts).toEqual({
-            rendererInvoke: 128,
+            rendererInvoke: 129,
             rendererEvents: 19,
-            rustKnown: 128,
-            rustImplemented: 128,
+            rustKnown: 129,
+            rustImplemented: 129,
             rustUnsupported: 0
         });
 
@@ -295,7 +295,7 @@ describe('Tauri browser adapter', () => {
             .map(command => command.name)
             .sort();
         expect(implemented).toEqual(expectedImplemented);
-        expect(implemented).toHaveLength(128);
+        expect(implemented).toHaveLength(129);
 
         const adapterCommands = extractSet(
             fs.readFileSync(path.join(repo, 'web', 'tauri-adapter.js'), 'utf8'),
@@ -433,5 +433,11 @@ describe('Tauri browser adapter', () => {
             new Error('TAURI_COMMAND_UNAVAILABLE:modSources:cancelNexusSso')
         );
         await expect(root.communityAPI.modSources.cancelNexusSso()).resolves.toBe(false);
+
+        root.__TAURI__.core.invoke.mockResolvedValueOnce(true);
+        await expect(root.communityAPI.modSources.cancelDownload('op-123')).resolves.toBe(true);
+        expect(root.__TAURI__.core.invoke).toHaveBeenLastCalledWith('backend_invoke', {
+            channel: 'cancelModDownload', data: ['op-123']
+        });
     });
 });

@@ -18,7 +18,9 @@ The Tauri updater runtime already fails closed unless all of these conditions ar
 
 `scripts/verify-secure-updater-config.js` adds a repository-level policy gate around that runtime. If updater artifacts are enabled, CI requires the stable metadata endpoint to be exactly:
 
-`https://github.com/cmdr-chara/deltamod/releases/latest/download/latest.json`
+`https://github.com/cmdr-chara/deltamod-community/releases/latest/download/latest.json`
+
+During the Phase 1 repository-rename bridge, `scripts/generate-tauri-updater-manifest.js` keeps `RELEASE_BASE` on `https://github.com/cmdr-chara/deltamod/releases/download` for one bridge release so already-installed `v2.1.0`–`v2.1.5` clients can validate `latest.json` while upgrading onto the dual-repo `validate_release_url` allowlist (`cmdr-chara/deltamod` and `cmdr-chara/deltamod-community`). Phase 2 switches `RELEASE_BASE` to `cmdr-chara/deltamod-community` after that bridge release ships.
 
 It also rejects insecure transport, credentials in update URLs, private signing material in application configuration, and a stable release workflow that does not source the signing key from GitHub Actions secrets.
 

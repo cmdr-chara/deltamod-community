@@ -70,12 +70,19 @@ fn allowed_host(url: &Url) -> bool {
         )
 }
 fn validate_release_url(url: &Url) -> Result<(), UpdateError> {
+    // Phase 1 bridge: accept both canonical `cmdr-chara/deltamod-community` and
+    // legacy `cmdr-chara/deltamod` asset paths while `latest.json` transitions
+    // off GitHub's repository-rename redirect without stranding v2.1.0-v2.1.5.
     let parts: Vec<_> = url.path_segments().into_iter().flatten().collect();
     if !allowed_host(url)
         || url.host_str() != Some("github.com")
         || url.query().is_some()
         || parts.len() != 6
-        || parts[..4] != ["cmdr-chara", "deltamod", "releases", "download"]
+        || !matches!(
+            &parts[..4],
+            ["cmdr-chara", "deltamod-community", "releases", "download"]
+                | ["cmdr-chara", "deltamod", "releases", "download"]
+        )
         || parts[4..].iter().any(|part| {
             part.is_empty() || part.contains('\\') || part.replace("%20", " ").contains('%')
         })

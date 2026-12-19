@@ -5,7 +5,7 @@
 blank_issues_enabled: false
 contact_links:
   - name: Security vulnerability
-    url: https://github.com/cmdr-chara/deltamod/security
+    url: https://github.com/cmdr-chara/deltamod-community/security
     about: Read the security policy and use private vulnerability reporting when available.
   - name: Upstream Deltamod
     url: https://github.com/deltamodders/deltamod/issues

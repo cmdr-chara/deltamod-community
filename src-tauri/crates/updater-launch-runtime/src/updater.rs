@@ -624,7 +624,7 @@ mod tests {
             true,
             true,
             true,
-            &["https://github.com/cmdr-chara/deltamod/releases/latest/download/latest.json"],
+            &["https://github.com/cmdr-chara/deltamod-community/releases/latest/download/latest.json"],
             "trusted public key",
         )
     }
@@ -744,7 +744,7 @@ mod tests {
             true,
             false,
             true,
-            &["https://github.com/cmdr-chara/deltamod/releases/latest/download/latest.json"],
+            &["https://github.com/cmdr-chara/deltamod-community/releases/latest/download/latest.json"],
             "public key",
         );
         assert!(!gate.supported());

@@ -648,6 +648,7 @@ impl FromStr for BackendChannel {
             | "openInstallationFolder"
             | "downloadGame"
             | "cancelGameImport"
+            | "cancelModDownload"
             | "patchAndRun"
             | "precalcGameHashes"
             | "importMod"
@@ -687,10 +688,22 @@ fn installer_asset_url() -> String {
         .map(str::to_owned)
         .unwrap_or_else(|| {
             format!(
-                "https://github.com/cmdr-chara/deltamod/releases/download/community-v{version}/Deltamod.Community_{version}_x64-setup.exe",
+                "https://github.com/cmdr-chara/deltamod-community/releases/download/community-v{version}/Deltamod-Community_{version}_x86_64-pc-windows-msvc.exe",
                 version = env!("CARGO_PKG_VERSION")
             )
         })
+}
+
+#[cfg(test)]
+#[test]
+fn default_installer_asset_url_matches_staged_windows_release_asset() {
+    if option_env!("DELTAMOD_INSTALLER_ASSET_URL").is_none() {
+        let expected = format!(
+            "https://github.com/cmdr-chara/deltamod-community/releases/download/community-v{version}/Deltamod-Community_{version}_x86_64-pc-windows-msvc.exe",
+            version = env!("CARGO_PKG_VERSION")
+        );
+        assert_eq!(installer_asset_url(), expected);
+    }
 }
 
 fn installer_asset_sha256() -> Option<&'static str> {
@@ -1823,6 +1836,7 @@ fn main() {
         ) {
             if let Some(state) = app.try_state::<state::AppState>() {
                 state.updater_control.cancel();
+                channels::import_download::cancel_all_mod_downloads(&state);
             }
             controller::protocol_shutdown(app);
         }
@@ -2171,6 +2185,7 @@ mod tests {
             "getGamebananaUserinfo",
             "leaveCommentGamebanana",
             "gamebanana_getCollections",
+            "cancelModDownload",
             "fireUpdate",
             "start-update",
             "cancel-update",

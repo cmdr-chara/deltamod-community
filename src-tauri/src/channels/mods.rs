@@ -488,8 +488,6 @@ fn nexus_catalog(
     });
     let payload = state
         .network_runtime
-        .lock()
-        .map_err(|_| ProviderFailureKind::Internal)?
         .block_on(state.network.nexus_graphql(body, access_token.as_deref()))
         .map_err(|failure| provider_failure_kind(&failure))?;
     if payload
@@ -600,136 +598,7 @@ pub fn dispatch(
                 {"id":"moddb","name":"ModDB (10 recent)","available":mapped_source(&game, Provider::ModDb).is_some()}
             ])))
         }
-        "modSources:browse" => {
-            let request = data
-                .first()
-                .ok_or_else(|| error::invalid("modSources:browse"))?;
-            let provider_name = request
-                .get("provider")
-                .and_then(Value::as_str)
-                .ok_or_else(|| error::invalid("modSources:browse"))?;
-            let shop_provider =
-                provider(provider_name).ok_or_else(|| error::invalid("modSources:browse"))?;
-            let query = request
-                .get("query")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-            let provider = shop_provider
-                .network_provider()
-                .ok_or_else(|| error::invalid("modSources:browse"))?;
-            let game = requested_game(state, request)
-                .ok_or_else(|| error::unavailable("modSources:browse"))?;
-            let offline = request
-                .get("offline")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            if provider == Provider::GameBanana {
-                let url = request
-                    .get("url")
-                    .and_then(Value::as_str)
-                    .and_then(|url| gamebanana_catalog_url(&game, url))
-                    .ok_or_else(|| error::invalid("modSources:browse"))?;
-                let key = ProviderCatalogCache::request_key(&["gamebanana", &url]);
-                return Ok(Some(browse_with_cache(
-                    state,
-                    &key,
-                    KnownProvider::GameBanana,
-                    offline,
-                    || {
-                        state
-                            .network_runtime
-                            .lock()
-                            .map_err(|_| ProviderFailureKind::Internal)?
-                            .block_on(state.network.json::<Value>(
-                                RuntimeProvider::GameBanana,
-                                &url,
-                                None,
-                            ))
-                            .map(|payload| {
-                                json!({
-                                    "provider": "gamebanana",
-                                    "payload": payload
-                                })
-                            })
-                            .map_err(|failure| provider_failure_kind(&failure))
-                    },
-                )));
-            }
-            let domain = mapped_source(&game, provider).map(str::to_owned);
-            let sort = request
-                .get("sort")
-                .and_then(Value::as_str)
-                .filter(|value| matches!(*value, "latest_added" | "latest_updated" | "trending"))
-                .unwrap_or("latest_added")
-                .to_owned();
-            let offset = request
-                .get("offset")
-                .and_then(Value::as_u64)
-                .unwrap_or(0)
-                .try_into()
-                .map_err(|_| error::invalid("modSources:browse"))?;
-            let count = request
-                .get("count")
-                .and_then(Value::as_u64)
-                .unwrap_or(50)
-                .try_into()
-                .map_err(|_| error::invalid("modSources:browse"))?;
-            BrowseRequest::new(provider, domain.clone(), query.clone(), offset, count)
-                .map_err(|_| error::invalid("modSources:browse"))?;
-            if provider == Provider::Nexus {
-                let domain = domain.ok_or_else(|| error::invalid("modSources:browse"))?;
-                let key = ProviderCatalogCache::request_key(&[
-                    "nexus",
-                    &domain,
-                    query.as_deref().unwrap_or_default(),
-                    &sort,
-                    &offset.to_string(),
-                    &count.to_string(),
-                ]);
-                return Ok(Some(browse_with_cache(
-                    state,
-                    &key,
-                    KnownProvider::Nexus,
-                    offline,
-                    || nexus_catalog(state, &domain, query.as_deref(), &sort, offset, count, None),
-                )));
-            }
-            let slug = domain.ok_or_else(|| error::invalid("modSources:browse"))?;
-            if slug.is_empty()
-                || slug.len() > 80
-                || !slug.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-            {
-                return Err(error::invalid("modSources:browse"));
-            }
-            let url = format!("https://rss.moddb.com/games/{slug}/downloads/feed/rss.xml");
-            let key = ProviderCatalogCache::request_key(&[
-                "moddb",
-                &slug,
-                query.as_deref().unwrap_or_default(),
-            ]);
-            Ok(Some(browse_with_cache(
-                state,
-                &key,
-                KnownProvider::ModDb,
-                offline,
-                || {
-                    let client = state.network.clone();
-                    let result = std::thread::spawn(move || {
-                        let runtime = tokio::runtime::Builder::new_current_thread()
-                            .enable_all()
-                            .build()
-                            .map_err(|_| ProviderFailureKind::Internal)?;
-                        runtime
-                            .block_on(ModDb { client: &client }.browse(&url))
-                            .map(|response| response.value)
-                            .map_err(|failure| provider_failure_kind(&failure))
-                    })
-                    .join()
-                    .unwrap_or(Err(ProviderFailureKind::Internal));
-                    result.map(|value| moddb_catalog(&slug, value, query.as_deref()))
-                },
-            )))
-        }
+        "modSources:browse" => browse(state, data).map(Some),
         "modSources:open" => {
             let request = data
                 .first()
@@ -843,6 +712,128 @@ pub fn dispatch(
         }
         _ => Ok(None),
     }
+}
+
+pub(crate) fn browse(state: &AppState, data: &[Value]) -> Result<Value, String> {
+    let request = data
+        .first()
+        .ok_or_else(|| error::invalid("modSources:browse"))?;
+    let provider_name = request
+        .get("provider")
+        .and_then(Value::as_str)
+        .ok_or_else(|| error::invalid("modSources:browse"))?;
+    let shop_provider =
+        provider(provider_name).ok_or_else(|| error::invalid("modSources:browse"))?;
+    let query = request
+        .get("query")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let provider = shop_provider
+        .network_provider()
+        .ok_or_else(|| error::invalid("modSources:browse"))?;
+    let game =
+        requested_game(state, request).ok_or_else(|| error::unavailable("modSources:browse"))?;
+    let offline = request
+        .get("offline")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if provider == Provider::GameBanana {
+        let url = request
+            .get("url")
+            .and_then(Value::as_str)
+            .and_then(|url| gamebanana_catalog_url(&game, url))
+            .ok_or_else(|| error::invalid("modSources:browse"))?;
+        let key = ProviderCatalogCache::request_key(&["gamebanana", &url]);
+        return Ok(browse_with_cache(
+            state,
+            &key,
+            KnownProvider::GameBanana,
+            offline,
+            || {
+                state
+                    .network_runtime
+                    .block_on(
+                        state
+                            .network
+                            .json::<Value>(RuntimeProvider::GameBanana, &url, None),
+                    )
+                    .map(|payload| {
+                        json!({
+                            "provider": "gamebanana",
+                            "payload": payload
+                        })
+                    })
+                    .map_err(|failure| provider_failure_kind(&failure))
+            },
+        ));
+    }
+    let domain = mapped_source(&game, provider).map(str::to_owned);
+    let sort = request
+        .get("sort")
+        .and_then(Value::as_str)
+        .filter(|value| matches!(*value, "latest_added" | "latest_updated" | "trending"))
+        .unwrap_or("latest_added")
+        .to_owned();
+    let offset = request
+        .get("offset")
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+        .try_into()
+        .map_err(|_| error::invalid("modSources:browse"))?;
+    let count = request
+        .get("count")
+        .and_then(Value::as_u64)
+        .unwrap_or(50)
+        .try_into()
+        .map_err(|_| error::invalid("modSources:browse"))?;
+    BrowseRequest::new(provider, domain.clone(), query.clone(), offset, count)
+        .map_err(|_| error::invalid("modSources:browse"))?;
+    if provider == Provider::Nexus {
+        let domain = domain.ok_or_else(|| error::invalid("modSources:browse"))?;
+        let key = ProviderCatalogCache::request_key(&[
+            "nexus",
+            &domain,
+            query.as_deref().unwrap_or_default(),
+            &sort,
+            &offset.to_string(),
+            &count.to_string(),
+        ]);
+        return Ok(browse_with_cache(
+            state,
+            &key,
+            KnownProvider::Nexus,
+            offline,
+            || nexus_catalog(state, &domain, query.as_deref(), &sort, offset, count, None),
+        ));
+    }
+    let slug = domain.ok_or_else(|| error::invalid("modSources:browse"))?;
+    if slug.is_empty()
+        || slug.len() > 80
+        || !slug.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        return Err(error::invalid("modSources:browse"));
+    }
+    let url = format!("https://rss.moddb.com/games/{slug}/downloads/feed/rss.xml");
+    let key =
+        ProviderCatalogCache::request_key(&["moddb", &slug, query.as_deref().unwrap_or_default()]);
+    Ok(browse_with_cache(
+        state,
+        &key,
+        KnownProvider::ModDb,
+        offline,
+        || {
+            state
+                .network_runtime
+                .block_on(
+                    ModDb {
+                        client: &state.network,
+                    }
+                    .browse(&url),
+                )
+                .map(|response| moddb_catalog(&slug, response.value, query.as_deref()))
+                .map_err(|failure| provider_failure_kind(&failure))
+        },
+    ))
 }
 
 #[cfg(test)]
@@ -1014,5 +1005,264 @@ mod tests {
             result["catalogUrl"],
             "https://www.moddb.com/games/undertale/downloads"
         );
+    }
+
+    #[test]
+    fn stalled_mod_download_never_blocks_concurrent_mod_shop_browse_and_cancels_cleanly() {
+        use crate::{
+            channels::import_download::{cancel_mod_download_in_map, register_mod_download},
+            state::AppState,
+        };
+        use deltamod_network_runtime::{
+            import_download::{DownloadPolicy, HostAllowlist},
+            RuntimeError,
+        };
+        use std::{
+            io::{Read, Write},
+            net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener},
+            sync::{
+                atomic::{AtomicBool, Ordering},
+                mpsc, Arc,
+            },
+            thread,
+            time::{Duration, Instant},
+        };
+
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "deltamod-t2-concurrency-test-{}-{nonce}",
+            std::process::id()
+        ));
+        let data_dir = root.join("data");
+        let resource_dir = root.join("resources");
+        std::fs::create_dir_all(data_dir.join("deltamod_system-0")).unwrap();
+        std::fs::create_dir_all(resource_dir.join("games")).unwrap();
+        std::fs::create_dir_all(resource_dir.join("themes")).unwrap();
+        std::fs::write(
+            resource_dir.join("games").join("toby.deltarune.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "id": "toby.deltarune",
+                "name": "DELTARUNE",
+                "exeName": "DELTARUNE.exe",
+                "gamebanana": { "id": 6755 },
+                "sources": {
+                    "nexus": { "domain": "deltarune" },
+                    "moddb": { "slug": "deltarune" }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            data_dir.join("deltamod_system-0").join("store.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "gamePid": "toby.deltarune",
+                "loadedDeltarune": true
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let SocketAddr::V4(address) = listener.local_addr().unwrap() else {
+            panic!("expected IPv4 loopback address");
+        };
+        listener.set_nonblocking(true).unwrap();
+        let stop_server = Arc::new(AtomicBool::new(false));
+        let server_stop = Arc::clone(&stop_server);
+        let server = thread::spawn(move || {
+            let mut workers = Vec::new();
+            while !server_stop.load(Ordering::Acquire) {
+                match listener.accept() {
+                    Ok((mut socket, _)) => {
+                        let worker_stop = Arc::clone(&server_stop);
+                        workers.push(thread::spawn(move || {
+                            let _ = socket.set_nonblocking(false);
+                            let _ = socket.set_read_timeout(Some(Duration::from_secs(2)));
+                            let _ = socket.set_write_timeout(Some(Duration::from_secs(2)));
+                            let mut request = Vec::new();
+                            let mut buf = [0_u8; 512];
+                            while request.len() < 8192
+                                && !request.windows(4).any(|w| w == b"\r\n\r\n")
+                            {
+                                match socket.read(&mut buf) {
+                                    Ok(0) => return,
+                                    Ok(n) => request.extend_from_slice(&buf[..n]),
+                                    Err(err)
+                                        if err.kind() == std::io::ErrorKind::Interrupted =>
+                                    {
+                                        continue;
+                                    }
+                                    Err(_) => return,
+                                }
+                            }
+                            let first_line = std::str::from_utf8(&request)
+                                .ok()
+                                .and_then(|text| text.lines().next())
+                                .unwrap_or_default();
+                            let path = first_line.split_whitespace().nth(1).unwrap_or_default();
+                            if path == "/mmdl/662826" {
+                                let headers = b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 65536\r\nConnection: close\r\n\r\n";
+                                if socket.write_all(headers).is_err() {
+                                    return;
+                                }
+                                if socket.write_all(&vec![0x5A_u8; 2048]).is_err() {
+                                    return;
+                                }
+                                let _ = socket.flush();
+                                while !worker_stop.load(Ordering::Acquire) {
+                                    thread::sleep(Duration::from_millis(10));
+                                }
+                            } else if path == "/apiv11/Mod/662826/ProfilePage" {
+                                let body = serde_json::to_vec(&serde_json::json!({
+                                    "_idRow": 662826,
+                                    "_sName": "Unblocked Profile",
+                                    "_aFiles": [{"_idRow": 1, "_sDownloadUrl": "https://gamebanana.com/dl/1"}]
+                                }))
+                                .unwrap();
+                                let headers = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                    body.len()
+                                );
+                                let _ = socket.write_all(headers.as_bytes());
+                                let _ = socket.write_all(&body);
+                            } else if path == "/games/deltarune/downloads/feed/rss.xml" {
+                                let body = br#"<rss><channel><item><title>Live RSS Mod</title><link>https://www.moddb.com/mods/example/downloads/v1</link></item></channel></rss>"#;
+                                let headers = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: application/rss+xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                    body.len()
+                                );
+                                let _ = socket.write_all(headers.as_bytes());
+                                let _ = socket.write_all(body);
+                            }
+                        }));
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+            for worker in workers {
+                let _ = worker.join();
+            }
+        });
+
+        let mut state = AppState::initialize(data_dir, resource_dir).unwrap();
+        state.network = state
+            .network
+            .with_loopback_host("gamebanana.com", address)
+            .with_loopback_host("files.gamebanana.com", address)
+            .with_loopback_host("rss.moddb.com", address);
+        let state = Arc::new(state);
+
+        let (chunk_tx, chunk_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let download_state = Arc::clone(&state);
+        let download_worker = thread::spawn(move || {
+            let (_guard, cancel_rx) =
+                register_mod_download(&download_state.mod_download_cancellations, "opstall01")
+                    .unwrap();
+            let mut notified = false;
+            let outcome = download_state.network_runtime.block_on(
+                download_state.network.download_allowlisted(
+                    "opstall01".into(),
+                    "https://files.gamebanana.com/mmdl/662826",
+                    HostAllowlist::GAMEBANANA,
+                    DownloadPolicy::mods(),
+                    &cancel_rx,
+                    |progress| {
+                        if !notified && progress.completed >= 2048 {
+                            notified = true;
+                            let _ = chunk_tx.send(progress.completed);
+                        }
+                    },
+                ),
+            );
+            let _ = done_tx.send(outcome);
+        });
+
+        assert_eq!(chunk_rx.recv_timeout(Duration::from_secs(3)).unwrap(), 2048);
+        assert!(state
+            .mod_download_cancellations
+            .lock()
+            .unwrap()
+            .contains_key("opstall01"));
+        assert_eq!(state.network.available_transfer_permits(), 1);
+
+        // 1. Concurrent Mod Shop GameBanana & ModDB browse queries complete promptly while download is stalled.
+        let browse_started = Instant::now();
+        let gb_response = super::browse(
+            &state,
+            &[serde_json::json!({
+                "provider": "gamebanana",
+                "gameId": "toby.deltarune",
+                "url": "https://gamebanana.com/apiv11/Mod/662826/ProfilePage"
+            })],
+        )
+        .unwrap();
+        assert!(browse_started.elapsed() < Duration::from_secs(1));
+        assert_eq!(gb_response["ok"], true);
+        assert_eq!(
+            gb_response["result"]["payload"]["_sName"],
+            "Unblocked Profile"
+        );
+
+        let moddb_started = Instant::now();
+        let moddb_response = super::browse(
+            &state,
+            &[serde_json::json!({
+                "provider": "moddb",
+                "gameId": "toby.deltarune"
+            })],
+        )
+        .unwrap();
+        assert!(moddb_started.elapsed() < Duration::from_secs(1));
+        assert_eq!(moddb_response["ok"], true);
+        assert_eq!(
+            moddb_response["result"]["items"][0]["title"],
+            "Live RSS Mod"
+        );
+
+        // 2. Cancelling the active operation_id aborts download_allowlisted promptly and cleans up all state.
+        let cancel_started = Instant::now();
+        let cancelled = cancel_mod_download_in_map(
+            &state.mod_download_cancellations.lock().unwrap(),
+            &[serde_json::json!("opstall01")],
+        )
+        .unwrap();
+        assert_eq!(cancelled, serde_json::json!(true));
+
+        let download_result = done_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("active download must abort promptly upon cancellation");
+        assert!(matches!(download_result, Err(RuntimeError::Cancelled)));
+        assert!(cancel_started.elapsed() < Duration::from_secs(1));
+        download_worker.join().unwrap();
+
+        assert!(state.mod_download_cancellations.lock().unwrap().is_empty());
+        assert_eq!(state.network.available_transfer_permits(), 2);
+        assert_eq!(
+            cancel_mod_download_in_map(
+                &state.mod_download_cancellations.lock().unwrap(),
+                &[serde_json::json!("opstall01")],
+            )
+            .unwrap(),
+            serde_json::json!(false)
+        );
+        assert_eq!(
+            std::fs::read_dir(state.data_root.root.join("packets"))
+                .unwrap()
+                .count(),
+            0
+        );
+
+        stop_server.store(true, Ordering::Release);
+        server.join().unwrap();
+        drop(state);
+        let _ = std::fs::remove_dir_all(root);
     }
 }

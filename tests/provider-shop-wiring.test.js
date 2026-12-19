@@ -226,4 +226,42 @@ describe('app-owned native error localization', () => {
         expect(progress.at(-1).currentItem()).toBe('ko:Nexus Mods is unavailable.');
         expect(button.disabled).toBe(false);
     });
+
+    it('treats Nexus cancellation as a clean retryable state without showing a failure alert', async () => {
+        const progress = [];
+        const alerts = [];
+        const action = renderer.slice(renderer.indexOf('async function downloadNexusSource('), renderer.indexOf('const EXTERNAL_SOURCE_LABELS'));
+        const download = runInNewContext(errorHelpers + providerHelpers + action + '; downloadNexusSource', {
+            window: {
+                Localization: { text: source => source },
+                communityAPI: { modSources: {
+                    onProgress: () => () => {},
+                    downloadNexus: async () => ({
+                        ok: false,
+                        cancelled: true,
+                        error: {
+                            code: 'NEXUS_DOWNLOAD_CANCELLED',
+                            message: 'Import cancelled or existing mod kept',
+                            messageSource: 'Import cancelled or existing mod kept'
+                        }
+                    })
+                } }
+            },
+            crypto: { randomUUID: () => 'test-cancel-operation' },
+            t: (_key, fallback) => fallback,
+            setDownloadButtonIcon() {},
+            updateModDownloadStatus: state => progress.push(state),
+            copyRateLimitMetadata() {}, isNexusRateLimited: () => false,
+            htmlAlert: async (...args) => { alerts.push(args); return 'ok'; }
+        });
+        const button = {
+            innerHTML: 'Download', textContent: 'Download', disabled: false,
+            classList: { remove() {} }, style: { removeProperty() {} }
+        };
+        await download({ id: '1', title: 'Mod', titleSource: 'Mod', sourceUrl: 'https://example.test/mod' }, button);
+        expect(progress[0].operationId).toBe('test-cancel-operation');
+        expect(progress.at(-1).phase).toBe('cancelled');
+        expect(alerts).toEqual([]);
+        expect(button.disabled).toBe(false);
+    });
 });

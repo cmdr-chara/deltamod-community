@@ -681,11 +681,36 @@ function formatDownloadBytes(value) {
     return `${number(amount, { minimumFractionDigits: decimals, maximumFractionDigits: decimals })} ${units[unit]}`;
 }
 
-function updateModDownloadStatus({ phase = 'download', completed = 0, total = 0, currentItem = '', currentItemSource = '' }) {
+let activeModDownloadOperationId = null;
+let activeModDownloadCancelling = false;
+const modDownloadCancelButton = document.getElementById('modDownloadStatusCancel');
+if (modDownloadCancelButton) {
+    modDownloadCancelButton.addEventListener('click', async () => {
+        const operationId = activeModDownloadOperationId;
+        if (!operationId || activeModDownloadCancelling) return;
+        activeModDownloadCancelling = true;
+        modDownloadCancelButton.disabled = true;
+        try {
+            if (typeof window.deltamodBackend?.invokeOptional === 'function') {
+                await window.deltamodBackend.invokeOptional('cancelModDownload', [operationId], false);
+            } else {
+                await window.deltamodBackend.invoke('cancelModDownload', [operationId]);
+            }
+        } catch {
+            activeModDownloadCancelling = false;
+            if (activeModDownloadOperationId === operationId) {
+                modDownloadCancelButton.disabled = false;
+            }
+        }
+    });
+}
+
+function updateModDownloadStatus({ phase = 'download', completed = 0, total = 0, currentItem = '', currentItemSource = '', operationId = null }) {
     const panel = document.getElementById('modDownloadStatus');
     if (!panel) return;
     const title = document.getElementById('modDownloadStatusTitle');
     const percent = document.getElementById('modDownloadStatusPercent');
+    const cancelButton = document.getElementById('modDownloadStatusCancel');
     const item = document.getElementById('modDownloadStatusItem');
     const bytes = document.getElementById('modDownloadStatusBytes');
     const track = document.getElementById('modDownloadProgressTrack');
@@ -706,6 +731,25 @@ function updateModDownloadStatus({ phase = 'download', completed = 0, total = 0,
         cancelled: ['shop_ui_import_cancelled_or_existing_mod_kept', 'Import cancelled or existing mod kept']
     };
     const titleDefinition = Object.hasOwn(titles, phase) ? titles[phase] : titles.download;
+
+    if (phase === 'download' && typeof operationId === 'string' && operationId.length > 0) {
+        if (activeModDownloadOperationId !== operationId) {
+            activeModDownloadOperationId = operationId;
+            activeModDownloadCancelling = false;
+        }
+        if (cancelButton) {
+            cancelButton.hidden = false;
+            cancelButton.disabled = activeModDownloadCancelling;
+            bindText(cancelButton, () => t('ui_cancel_download_e2b90c4d', 'Cancel download'));
+        }
+    } else {
+        activeModDownloadOperationId = null;
+        activeModDownloadCancelling = false;
+        if (cancelButton) {
+            cancelButton.hidden = true;
+            cancelButton.disabled = false;
+        }
+    }
 
     panel.hidden = false;
     panel.dataset.phase = phase;
@@ -826,7 +870,7 @@ async function dlmod(dlurl, buttonElem=null, modid, modmodel, currentItem = `Gam
     let queryme = Math.random().toString(36).substring(2, 15);
 
     setDownloadButtonIcon(buttonElem, 'search_activity');
-    updateModDownloadStatus({ phase: 'download', currentItem });
+    updateModDownloadStatus({ phase: 'download', currentItem, operationId: queryme });
 
     const progressHandlers = window.currentPageStack.qms;
     let imported = false;
@@ -850,7 +894,8 @@ async function dlmod(dlurl, buttonElem=null, modid, modmodel, currentItem = `Gam
             phase: info.phase || 'download',
             completed: info.downloaded,
             total: info.total,
-            currentItem
+            currentItem,
+            operationId: queryme
         });
         if (buttonElem) {
             buttonElem.style.transition = 'none';
@@ -1624,7 +1669,7 @@ async function downloadNexusSource(item, button) {
     button.disabled = true;
     setDownloadButtonIcon(button, 'progress_activity');
     const itemTitle = () => providerText(item, 'title', () => t('mod', 'Mod'));
-    updateModDownloadStatus({ phase: 'download', currentItem: itemTitle });
+    updateModDownloadStatus({ phase: 'download', currentItem: itemTitle, operationId });
     const unsubscribe = window.communityAPI.modSources.onProgress(progress => {
         if (progress.operationId !== operationId) return;
         updateModDownloadStatus({
@@ -1632,7 +1677,8 @@ async function downloadNexusSource(item, button) {
             completed: progress.completed,
             total: progress.total,
             currentItem: progress.currentItem || itemTitle,
-            currentItemSource: progress.currentItemSource
+            currentItemSource: progress.currentItemSource,
+            operationId
         });
         if (progress.total > 0) {
             const percentage = Math.max(0, Math.min(100, (progress.completed / progress.total) * 100));
@@ -1646,6 +1692,10 @@ async function downloadNexusSource(item, button) {
             operationId,
             sourceUrl: item.sourceUrl
         });
+        if (response?.cancelled === true || response?.error?.code === 'NEXUS_DOWNLOAD_CANCELLED') {
+            updateModDownloadStatus({ phase: 'cancelled', currentItem: itemTitle });
+            return;
+        }
         if (response?.ok === false) {
             const error = localizedError(() => describeError(response?.error, t("shop_ui_nexus_mods_download_is_unavailable", "Nexus Mods download is unavailable.")));
             if (typeof response?.error?.messageSource === 'string') error.messageSource = response.error.messageSource;

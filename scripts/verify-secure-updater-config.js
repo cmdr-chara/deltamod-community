@@ -15,7 +15,7 @@ const platformConfigPaths = {
     macos: path.join(root, 'src-tauri', 'tauri.macos.conf.json'),
     linux: path.join(root, 'src-tauri', 'tauri.linux.conf.json')
 };
-const EXPECTED_ENDPOINT = 'https://github.com/cmdr-chara/deltamod/releases/latest/download/latest.json';
+const EXPECTED_ENDPOINT = 'https://github.com/cmdr-chara/deltamod-community/releases/latest/download/latest.json';
 const DANGEROUS_UPDATER_FLAGS = [
     'dangerousInsecureTransportProtocol',
     'dangerousAcceptInvalidCerts',
@@ -206,11 +206,14 @@ function selfTest() {
     }
     assert.ok(insecureResult.errors.some(error => error.includes('GitHub Actions secrets')));
 
-    const wrongEndpoint = JSON.parse(JSON.stringify(safeConfig));
-    wrongEndpoint.plugins.updater.endpoints = [
-        'https://github.com/cmdr-chara/deltamod/releases/latest/download/not-latest.json'
-    ];
-    assert.ok(verify(wrongEndpoint, safeWorkflow).errors.some(error => error.includes('exactly')));
+    for (const badEndpoint of [
+        'https://github.com/cmdr-chara/deltamod-community/releases/latest/download/not-latest.json',
+        'https://github.com/cmdr-chara/deltamod/releases/latest/download/latest.json'
+    ]) {
+        const wrongEndpoint = JSON.parse(JSON.stringify(safeConfig));
+        wrongEndpoint.plugins.updater.endpoints = [badEndpoint];
+        assert.ok(verify(wrongEndpoint, safeWorkflow).errors.some(error => error.includes('exactly')));
+    }
 }
 
 function main() {

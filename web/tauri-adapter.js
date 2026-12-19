@@ -27,6 +27,7 @@
         'benchmark:rendererReady',
         'browseFile',
         'cancelGameImport',
+        'cancelModDownload',
         'createInstallLink',
         'cancelOfficialProfileImport',
         'changeSystemIndex',
@@ -330,6 +331,7 @@
             clearNexusKey: () => invoke('modSources:clearNexusKey'),
             open: request => invoke('modSources:open', [request]),
             downloadNexus: request => invoke('modSources:downloadNexus', [request]),
+            cancelDownload: operationId => invokeOptional('cancelModDownload', [operationId], false),
             onProgress: callback => on('mod-source-progress', callback)
         })
     });

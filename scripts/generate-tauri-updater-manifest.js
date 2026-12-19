@@ -10,6 +10,12 @@ const MAX_ARTIFACT_BYTES = 512 * 1024 * 1024;
 const MAX_SIGNATURE_BYTES = 16 * 1024;
 const MAX_TREE_ENTRIES = 4096;
 const MAX_TREE_DEPTH = 16;
+// Phase 1 bridge invariant: keep `RELEASE_BASE` on legacy `cmdr-chara/deltamod`
+// until one bridge release ships with the dual-repo Rust allowlist in
+// `validate_release_url` (`src-tauri/crates/updater-launch-runtime/src/update_download.rs`),
+// because installed v2.1.0-v2.1.5 clients reject `deltamod-community` download
+// URLs in `latest.json`. Switch to `https://github.com/cmdr-chara/deltamod-community/releases/download`
+// in Phase 2 after that bridge release is published.
 const RELEASE_BASE = 'https://github.com/cmdr-chara/deltamod/releases/download';
 
 function walk(directory) {
@@ -181,4 +187,4 @@ function main() {
 
 if (require.main === module) main();
 
-module.exports = { MAX_ARTIFACT_BYTES, MAX_SIGNATURE_BYTES, MAX_TREE_ENTRIES, MAX_TREE_DEPTH, generate, updaterTarget, artifactMatchesVersion };
+module.exports = { MAX_ARTIFACT_BYTES, MAX_SIGNATURE_BYTES, MAX_TREE_ENTRIES, MAX_TREE_DEPTH, RELEASE_BASE, generate, updaterTarget, artifactMatchesVersion };

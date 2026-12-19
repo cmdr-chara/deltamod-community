@@ -2,7 +2,7 @@
 
 ## Bugs and feature requests
 
-Use the [issue templates](https://github.com/cmdr-chara/deltamod/issues/new/choose) for problems affecting Deltamod Community. Before reporting a bug, check for an existing issue and include:
+Use the [issue templates](https://github.com/cmdr-chara/deltamod-community/issues/new/choose) for problems affecting Deltamod Community. Before reporting a bug, check for an existing issue and include:
 
 - Deltamod Community version;
 - operating system and architecture;

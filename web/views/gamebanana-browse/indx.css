@@ -750,6 +750,32 @@ input {
     color: var(--text-color, #fff);
 }
 
+.mod-download-status-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.mod-download-cancel-button {
+    padding: 3px 10px;
+    font: inherit;
+    font-size: var(--font-size-meta, 12px);
+    color: var(--text-color, #fff);
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.24);
+    border-radius: 6px;
+    cursor: pointer;
+}
+
+.mod-download-cancel-button:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.16);
+}
+
+.mod-download-cancel-button:disabled {
+    opacity: 0.6;
+    cursor: default;
+}
+
 .mod-download-status-details {
     min-height: 20px;
     margin-top: 4px;

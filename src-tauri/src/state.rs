@@ -39,7 +39,22 @@ use tauri::{Emitter, Manager};
 use tauri_plugin_updater::{Update as TauriUpdate, UpdaterExt};
 
 const UPDATE_ENDPOINT: &str =
-    "https://github.com/cmdr-chara/deltamod/releases/latest/download/latest.json";
+    "https://github.com/cmdr-chara/deltamod-community/releases/latest/download/latest.json";
+
+#[cfg(test)]
+#[test]
+fn update_endpoint_matches_tauri_configuration() {
+    let config: serde_json::Value =
+        serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+    assert_eq!(
+        UPDATE_ENDPOINT,
+        "https://github.com/cmdr-chara/deltamod-community/releases/latest/download/latest.json"
+    );
+    assert_eq!(
+        config["plugins"]["updater"]["endpoints"],
+        json!([UPDATE_ENDPOINT])
+    );
+}
 
 pub(crate) struct DownloadedUpdate {
     update: TauriUpdate,
@@ -213,12 +228,13 @@ pub struct AppState {
     pub mods_themes: ModsThemesRuntime,
     pub profile_runtime: ProfileRuntime,
     pub network: NetworkClient,
-    pub network_runtime: Mutex<tokio::runtime::Runtime>,
+    pub network_runtime: tokio::runtime::Runtime,
     pub provider_cache: Mutex<ProviderCatalogCache>,
     pub profile_registry: Mutex<ProfileRegistry>,
     pub game_download: GameDownloadRuntime,
     pub butlerd: Option<ButlerdAdapter>,
     pub game_download_cancellations: Mutex<HashMap<String, GameDownloadCancellation>>,
+    pub mod_download_cancellations: Mutex<HashMap<String, tokio::sync::watch::Sender<bool>>>,
     /// None means the platform secure store could not be initialized. Never fall back to files.
     pub credentials: Option<CredentialStore<KeyringBackend>>,
     pub gamebanana_login_active: AtomicBool,
@@ -302,7 +318,9 @@ impl AppState {
         } else {
             CredentialStore::new(Arc::new(KeyringBackend::new())).ok()
         };
-        let network_runtime = tokio::runtime::Builder::new_current_thread()
+        let network_runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("deltamod-network")
             .enable_all()
             .build()
             .map_err(|_| "network unavailable")?;
@@ -364,12 +382,13 @@ impl AppState {
             mods_themes,
             profile_runtime,
             network,
-            network_runtime: Mutex::new(network_runtime),
+            network_runtime,
             provider_cache: Mutex::new(provider_cache),
             profile_registry: Mutex::new(profile_registry),
             game_download,
             butlerd,
             game_download_cancellations: Mutex::new(HashMap::new()),
+            mod_download_cancellations: Mutex::new(HashMap::new()),
             credentials,
             gamebanana_login_active: AtomicBool::new(false),
             nexus_oauth_cancel: Mutex::new(None),
