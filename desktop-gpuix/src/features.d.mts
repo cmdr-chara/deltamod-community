@@ -24,7 +24,7 @@ export class DesktopFeatures {
   savePreferences(patch: Partial<InterfacePreferences>): Promise<boolean>;
   openDetail(id: string): Promise<boolean>;
   closeDetail(): void;
-  loadTheme(id: string): Promise<boolean>;
+  loadTheme(id: string, force?: boolean): Promise<boolean>;
   applyThemeColor(): Promise<boolean>;
   retryTheme(): Promise<boolean>;
   reviewLink(raw: string): boolean;

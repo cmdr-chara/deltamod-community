@@ -144,14 +144,14 @@ export class DesktopFeatures {
     }
   }
   closeDetail() { this.detailSequence++; this.update({ detail: idleDetail() }); }
-  async loadTheme(id) {
-    if (this.disposed || !this.state.preferences.themeImages || !this.model.state.snapshot?.themes.some(theme => theme.id === id)) return false;
+  async loadTheme(id, force = false) {
+    if (this.disposed || (!force && !this.state.preferences.themeImages) || !this.model.state.snapshot?.themes.some(theme => theme.id === id)) return false;
     if (this.state.theme.id === id && ['loading', 'ready', 'error'].includes(this.state.theme.status)) return true;
     const sequence = ++this.themeSequence;
     this.update({ theme: { status: 'loading', id, value: null, error: '' } });
     try {
       const value = normalizeTheme(await this.bridge.request('theme.preview', { themeId: id }), id);
-      if (sequence !== this.themeSequence || this.disposed || !this.state.preferences.themeImages) return false;
+       if (sequence !== this.themeSequence || this.disposed || (!force && !this.state.preferences.themeImages)) return false;
       this.update({ theme: { status: 'ready', id, value, error: '' } });
       return true;
     } catch (error) {

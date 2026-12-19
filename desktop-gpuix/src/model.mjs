@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Deltamod Community contributors
 // SPDX-License-Identifier: EUPL-1.2
-export const ROUTES = ['home', 'library', 'installations', 'shop', 'themes', 'settings'];
+export const ROUTES = ['home', 'library', 'settings', 'installations', 'shop', 'credits', 'themes'];
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const clean = (value, fallback = '', max = 240) => typeof value === 'string'
   ? [...value.replace(/[\u0000-\u001f\u007f]/g, '')].slice(0, max).join('') : fallback;

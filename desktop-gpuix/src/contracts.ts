@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Deltamod Community contributors
 // SPDX-License-Identifier: EUPL-1.2
-export type Route = 'home' | 'library' | 'installations' | 'shop' | 'themes' | 'settings';
+// Keep the preview's legacy routes for already-issued links, while exposing the
+// same visible destinations as the Tauri shell. `themes` remains a deep-link
+// destination but is presented from Options in the native shell.
+export type Route = 'home' | 'library' | 'settings' | 'installations' | 'shop' | 'credits' | 'themes';
 export interface Preferences { themeId: string; accent: string; reducedMotion: boolean; opaque: boolean }
 export interface Installation { id: string; name: string; gameId: string; path: string; current: boolean; selected: boolean; available: boolean | null }
 export interface Mod { id: string; name: string; description: string; enabled: boolean | null; format: string }

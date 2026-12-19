@@ -32,13 +32,13 @@ export function NativeMediaPreview({ themeId }: { themeId: string }) {
       if(!theme.video&&!theme.audio) return;
       const tools=mediaTools(resources);
       const native=new NativeThemePlayer(theme,tools,{
-        onFrame:pixels=>{if(active&&image.current)renderer.setImagePixels(image.current.id,VIDEO.width,VIDEO.height,pixels,'bgra');},
+        onFrame:pixels=>{if(active&&image.current)renderer.setImagePixels?.(image.current.id,VIDEO.width,VIDEO.height,pixels);},
         onState:(value,message)=>{if(active){setState(value);setError(message);}},
         onTime:(value,reached)=>{if(active){setSeconds(value);setCueReached(reached);}},
       });
       player.current=native;setState('stopped');
       return()=>{active=false;player.current=null;native.dispose();};
-    } catch { setError('Native media tools or bundled assets are unavailable.'); }
+     } catch { setError('Native media tools or bundled assets are unavailable.'); }
     return()=>{active=false;};
   },[resources,themeId,renderer]);
   // Never keep audio or video running after accessibility/volume preferences

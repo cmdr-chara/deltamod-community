@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Deltamod Community contributors
 // SPDX-License-Identifier: EUPL-1.2
-// Additive translations for native controls. Source catalogues remain authoritative
-// for all other messages. These messages deliberately contain no HTML or placeholders.
+// Additive translations for native controls and the preview-only shell. Source
+// catalogues remain authoritative for all other messages. Values are substituted
+// once as plain text; these messages never contain HTML or executable markup.
+import { shellEntries } from './shell-messages.mjs';
 export const nativeLocales = Object.freeze(['en', 'it', 'de', 'es', 'fr', 'ja', 'pl', 'pt-br']);
 const entries = {
   'Repeat playback': ['Ripeti riproduzione','Wiedergabe wiederholen','Repetir reproducción','Répéter la lecture','リピート再生','Powtarzaj odtwarzanie','Repetir reprodução'],
@@ -28,9 +30,12 @@ const entries = {
   'Images are off by default. Media starts only when you press Play.': ['Le immagini sono disattivate per impostazione predefinita. La riproduzione inizia solo premendo Riproduci.','Bilder sind standardmäßig deaktiviert. Medien starten erst nach einem Klick auf Abspielen.','Las imágenes están desactivadas por defecto. La reproducción solo comienza al pulsar Reproducir.','Les images sont désactivées par défaut. La lecture commence uniquement quand vous appuyez sur Lire.','画像は初期設定では無効です。「再生」を押すまでメディアは再生されません。','Obrazy są domyślnie wyłączone. Odtwarzanie rozpoczyna się dopiero po naciśnięciu przycisku Odtwórz.','As imagens estão desativadas por padrão. A mídia só começa quando você pressiona Reproduzir.'],
   'File metadata is not a security scan. This dialog does not download or install files.': ['I metadati non sono una scansione di sicurezza. Questa finestra non scarica né installa file.','Dateimetadaten sind keine Sicherheitsprüfung. Dieser Dialog lädt keine Dateien herunter und installiert sie nicht.','Los metadatos no son un análisis de seguridad. Este diálogo no descarga ni instala archivos.','Les métadonnées ne constituent pas une analyse de sécurité. Cette fenêtre ne télécharge ni n\'installe de fichiers.','ファイル情報はセキュリティ検査の結果ではありません。この画面ではファイルのダウンロードやインストールは行いません。','Metadane pliku nie zastępują skanowania bezpieczeństwa. To okno nie pobiera ani nie instaluje plików.','Os metadados não são uma análise de segurança. Esta janela não baixa nem instala arquivos.']
 };
+Object.assign(entries, shellEntries);
 export const nativeMessages = Object.freeze(Object.fromEntries(nativeLocales.map((locale, index) =>
   [locale, Object.freeze(Object.fromEntries(Object.entries(entries).map(([key, translations]) => [key, index === 0 ? key : translations[index - 1]])))])));
-export function nativeMessage(locale, key) {
+export function nativeMessage(locale, key, values = {}) {
   const messages = Object.hasOwn(nativeMessages, locale) ? nativeMessages[locale] : null;
-  return messages && Object.hasOwn(messages, key) ? messages[key] : undefined;
+  if (!messages || !Object.hasOwn(messages, key)) return undefined;
+  return messages[key].replace(/\{([a-zA-Z][a-zA-Z0-9_]*)\}/g, (match, name) =>
+    Object.hasOwn(values, name) && ['string', 'number'].includes(typeof values[name]) ? String(values[name]) : match);
 }

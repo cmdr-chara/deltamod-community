@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Deltamod Community contributors
 // SPDX-License-Identifier: EUPL-1.2
-const ROUTES = new Set(['home', 'library', 'installations', 'shop', 'themes', 'settings']);
+const ROUTES = new Set(['home', 'library', 'settings', 'installations', 'shop', 'credits', 'themes']);
 export const PREVIEW_SCHEME = 'deltamod-gpuix-preview:';
 export function validModId(value) {
   return typeof value === 'string' && /^[1-9]\d{0,15}$/.test(value)

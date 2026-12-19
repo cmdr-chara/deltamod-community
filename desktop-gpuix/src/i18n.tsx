@@ -8,7 +8,7 @@ export const LanguageContext = createContext<Locale>('en');
 export function useMessages() {
   const locale = useContext(LanguageContext);
   return useMemo(() => (key: string, values?: Record<string, string | number>) =>
-    nativeMessage(locale, key) ?? translate(locale, key, values), [locale]);
+    nativeMessage(locale, key, values) ?? translate(locale, key, values), [locale]);
 }
 export function useByteFormat() {
   const locale = useContext(LanguageContext);

@@ -32,10 +32,10 @@ function HandoffBar({ inbox, disabled, props }: { inbox: HandoffInbox; disabled:
   const t = useMessages();
   const first = state.items[0];
   if (!first) return null;
-  return <div testId="handoff-inbox" role="region" aria-label="Desktop open requests"
-    style={{ ...column, gap: 6, padding: 12, flexShrink: 0, backgroundColor: '#24192c' }}>
+  return <div testId="handoff-inbox" role="region" aria-label={t('Desktop open requests')}
+     style={{ ...column, gap: 6, padding: 12, flexShrink: 0, backgroundColor: '#24192c' }}>
     <div style={{ ...row, justifyContent: 'space-between' }}>
-      <Label>{String(state.items.length)} {t('Desktop open requests waiting for review')}</Label>
+      <Label>{t('{count} Desktop open requests waiting for review', { count: state.items.length })}</Label>
       <div style={row}>
         <Action testId="review-handoff" disabled={disabled} onClick={() => void inbox.review(props.features, props.managed, props.model)}>{t('Review request')}</Action>
         <Action testId="discard-handoff" disabled={disabled} onClick={() => inbox.discard(first.id)}>{t('Dismiss')}</Action>

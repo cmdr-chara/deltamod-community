@@ -651,7 +651,7 @@ mod tests {
         let original = br##"{"gamePid":"toby.deltarune","gamePath":"","customName":"My game"}"##;
         let store = source.0.join("deltamod_system-0/store.json");
         fs::write(&store, original).unwrap();
-        let mut backend = Backend::new(state.0.clone(), resources.0.clone(), Some(source.0.clone())).unwrap();
+        let mut backend = Backend::new(state.0.clone(), resources.0.clone(), Some(source.0.clone()), None).unwrap();
         let snapshot = backend.snapshot().unwrap();
         assert_eq!(snapshot["installations"][0]["name"], "My game");
         let request = Request { v: 1, id: 1, command: "preferences.set".into(), args: json!(Preferences::default()) };
@@ -678,7 +678,7 @@ mod tests {
     fn preview_selection_and_detach_leave_the_source_registry_unchanged() {
         let state = Temp::new(); let resources = Temp::new(); let source = Temp::new();
         let registry = two_installations(&source.0);
-        let mut backend = Backend::new(state.0.clone(), resources.0.clone(), Some(source.0.clone())).unwrap();
+        let mut backend = Backend::new(state.0.clone(), resources.0.clone(), Some(source.0.clone()), None).unwrap();
         assert_eq!(backend.snapshot().unwrap()["selectedInstallationId"], "0");
         let selected = backend.select_installation(json!({ "id": "1" })).unwrap();
         assert_eq!(selected["selectedInstallationId"], "1");
@@ -702,7 +702,7 @@ mod tests {
         let state = Temp::new(); let resources = Temp::new(); let source = Temp::new(); let bad = Temp::new();
         two_installations(&source.0); two_installations(&bad.0);
         fs::write(bad.0.join("profiles/installations.json"), br#"{"installations":"broken"}"#).unwrap();
-        let mut backend = Backend::new(state.0.clone(), resources.0.clone(), Some(source.0.clone())).unwrap();
+        let mut backend = Backend::new(state.0.clone(), resources.0.clone(), Some(source.0.clone()), None).unwrap();
         backend.select_installation(json!({ "id": "1" })).unwrap();
         let result = backend.dispatch(Request { v: 1, id: 1, command: "profile.attach".into(), args: json!({ "path": bad.0 }) });
         assert!(result.is_err());
@@ -714,7 +714,7 @@ mod tests {
     fn attaching_a_new_profile_resets_only_the_session_selection() {
         let state = Temp::new(); let resources = Temp::new(); let first = Temp::new(); let second = Temp::new();
         two_installations(&first.0); two_installations(&second.0);
-        let mut backend = Backend::new(state.0.clone(), resources.0.clone(), Some(first.0.clone())).unwrap();
+        let mut backend = Backend::new(state.0.clone(), resources.0.clone(), Some(first.0.clone()), None).unwrap();
         backend.select_installation(json!({ "id": "1" })).unwrap();
         let snapshot = backend.dispatch(Request { v: 1, id: 1, command: "profile.attach".into(), args: json!({ "path": second.0 }) }).unwrap();
         assert_eq!(snapshot["selectedInstallationId"], "0");
@@ -727,7 +727,7 @@ mod tests {
     fn duplicate_registry_indices_and_non_object_stores_are_errors() {
         let state = Temp::new(); let resources = Temp::new(); let source = Temp::new();
         let original = two_installations(&source.0);
-        let backend = Backend::new(state.0.clone(), resources.0.clone(), Some(source.0.clone())).unwrap();
+        let backend = Backend::new(state.0.clone(), resources.0.clone(), Some(source.0.clone()), None).unwrap();
         fs::write(source.0.join("profiles/installations.json"), br#"{"installations":[{"index":0},{"index":0}],"current_index":0}"#).unwrap();
         assert!(backend.snapshot().unwrap_err().contains("duplicate"));
         fs::write(source.0.join("profiles/installations.json"), b"null").unwrap();
@@ -741,9 +741,9 @@ mod tests {
     fn game_catalogue_mappings_are_local_and_game_ids_cannot_escape_resources() {
         let state = Temp::new(); let resources = Temp::new();
         fs::create_dir(resources.0.join("games")).unwrap();
-        fs::write(resources.0.join("games/toby.undertale.json"), br#"{"id":"toby.undertale","name":"UNDERTALE","gamebanana":{"id":591}}"#).unwrap();
-        fs::write(resources.0.join("games/local.game.json"), br#"{"id":"local.game","name":"Local"}"#).unwrap();
-        let mut backend = Backend::new(state.0.clone(), resources.0.clone(), None).unwrap();
+        fs::write(resources.0.join("games/toby.undertale.json"), br#"{"id":"toby.undertale","name":"UNDERTALE","exeName":"UNDERTALE.exe","gamebanana":{"id":591},"availableFeatures":[{"feat":"autodownload","data":{"pluginName":"GameJolt","buildId":"1857285","gameId":"136925"}}]}"#).unwrap();
+        fs::write(resources.0.join("games/local.game.json"), br#"{"id":"local.game","name":"Local","exeName":"Local.exe","availableFeatures":[{"feat":"autodownload","data":{"pluginName":"GameJolt","buildId":"1857285","gameId":"136925"}}]}"#).unwrap();
+        let mut backend = Backend::new(state.0.clone(), resources.0.clone(), None, None).unwrap();
         let games = backend.game_catalog().unwrap();
         assert!(games.iter().any(|game| game["id"] == "toby.undertale" && game["gamebanana"] == true));
         assert!(games.iter().any(|game| game["id"] == "local.game" && game["gamebanana"] == false));
@@ -763,7 +763,7 @@ mod tests {
         fs::create_dir(source.0.join("runtime")).unwrap();
         fs::write(source.0.join("mods/sample/manifest.json"), br#"{"uid":"sample","name":"Sample"}"#).unwrap();
         fs::write(source.0.join("runtime/mods-state.json"), br#"{"enabled":[null]}"#).unwrap();
-        let backend = Backend::new(state.0.clone(), resources.0.clone(), Some(source.0.clone())).unwrap();
+        let backend = Backend::new(state.0.clone(), resources.0.clone(), Some(source.0.clone()), None).unwrap();
         let snapshot = backend.snapshot().unwrap();
         assert!(snapshot["mods"][0]["enabled"].is_null());
         assert!(!snapshot["warnings"].as_array().unwrap().is_empty());

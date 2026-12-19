@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Deltamod Community contributors
 // SPDX-License-Identifier: EUPL-1.2
 import { useEffect, useState, useSyncExternalStore } from 'react';
+import type { EventPayload } from '@gpuix/react';
 import type { DesktopFeatures } from './features.mjs';
 import { languages } from './languages.mjs';
 import { openModPage } from './options.mjs';
@@ -108,8 +109,8 @@ export function LinkDialog({ features, close, disabled }: { features: DesktopFea
   const dismiss = () => { features.dismissLink(); close(); };
   return <InfoDialog close={dismiss} title={t('Open a link')}
     description={t('Preview links only navigate or show public mod details. They cannot change game files.')}>
-    {!intent && <><input testId="preview-link-input" value={raw} placeholder={t('Paste a GameBanana mod URL or preview link')}
-      onChange={event => setRaw(event.value || '')}
+     {!intent && <><input role="textbox" aria-label={t('Paste a GameBanana mod URL or preview link')} testId="preview-link-input" value={raw} placeholder={t('Paste a GameBanana mod URL or preview link')}
+       onChange={(event: EventPayload) => setRaw(event.value || '')}
       onSubmit={() => features.reviewLink(raw.trim())}
       style={{ height: 44, padding: 12, fontSize: 14, color: colors.text, backgroundColor: '#30263a', borderRadius: 10 }} />
       <Action testId="review-preview-link" disabled={disabled} onClick={() => features.reviewLink(raw.trim())}>{t('Review link')}</Action></>}

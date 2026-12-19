@@ -61,6 +61,8 @@ const config={
     {src:'../games',target:'deltamod/games'},
     {src:'../web/themes',target:'deltamod/themes'},
     {src:'../web/themes',target:'deltamod/web/themes'},
+    {src:'../web/sbar',target:'deltamod/web/sbar'},
+    {src:'../web/img',target:'deltamod/web/img'},
     {src:'../src-tauri/resources/third-party',target:'deltamod/third-party'},
     {src:'../src-tauri/resources/NOTICE.md',target:'deltamod/NOTICE.md'},
     {src:'../src-tauri/resources/THIRD_PARTY_NOTICES.md',target:'deltamod/THIRD_PARTY_NOTICES.md'},

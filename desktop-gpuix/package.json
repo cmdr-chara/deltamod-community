@@ -7,7 +7,7 @@
   "engines": { "node": ">=22" },
   "scripts": {
     "dev": "node scripts/sync-locales.mjs && tsx src/main.tsx",
-    "build": "node scripts/sync-locales.mjs && tsc -p tsconfig.json",
+    "build": "node scripts/sync-locales.mjs && tsc -p tsconfig.json && node scripts/copy-runtime.mjs",
     "start": "node dist/main.js",
     "typecheck": "node scripts/sync-locales.mjs && tsc --noEmit -p tsconfig.json",
     "native": "cargo build --release --locked --manifest-path native/Cargo.toml",
